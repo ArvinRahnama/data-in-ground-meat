@@ -118,6 +118,8 @@ graph TD
   inference --> spectra
   models --> spectra
   models --> domain
+  models --> data
+  models --> splits
   data --> domain
   splits --> domain
   splits --> data

@@ -35,7 +35,7 @@ EDGES: dict[str, set[str]] = {
     "interpretation": {"inference", "data"},
     "training": {"models", "spectra", "data"},
     "inference": {"models", "spectra"},
-    "models": {"spectra"},
+    "models": {"spectra", "data", "splits"},
     "data": set(),
     "splits": {"data"},
     "evaluation": set(),
