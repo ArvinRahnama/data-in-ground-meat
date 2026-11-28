@@ -12,6 +12,8 @@ An ADR records one significant decision: its context, the decision itself, its c
 | [0003](0003-acquisition-day-confound.md) | Acquisition-day confound: audit and leave-one-day-out stress test | Accepted |
 | [0004](0004-python-stack.md) | Python stack: NumPy / SciPy / scikit-learn / PyTorch | Accepted |
 | [0005](0005-pixel-cache-format.md) | Pixel cache: one memory-mapped float32 array with a CSV index | Accepted |
+| [0006](0006-late-fusion-of-instruments.md) | Late fusion of HSI and microNIR at the patty level | Accepted |
+| [0007](0007-pre-declared-improvement-ladder.md) | Pre-declared improvement ladder | Accepted |
 
 ## Template
 

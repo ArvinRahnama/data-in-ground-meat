@@ -12,9 +12,10 @@ Milestones are built in order. Each milestone is merged to `master` only when it
 | M5 | E1 baselines + E7 control | M | M4 | reference results, gate passed |
 | M6 | PSNet (E2) | L | M5 | PSNet results under P1 and P2 |
 | M7 | Robustness and ablations (E3, E4) | M | M6 | P3 results, ablation table |
+| M7b | Improvement ladder (E9, conditional) | M | M7 | ladder log, confirmation runs |
 | M8 | Interpretation (E5) | M | M6 | band importance, chemical maps |
-| M9 | microNIR (E6) | S | M6 | instrument comparison |
-| M10 | Report | S | M7–M9 | `documentation/results/`, hypothesis decisions |
+| M9 | microNIR and fusion (E6, E8) | M | M6 | instrument comparison, fused results |
+| M10 | Report | S | M7–M9 | `documentation/results/`, targets G1–G8, hypothesis decisions |
 
 ## M0 — Scaffolding
 
@@ -141,6 +142,29 @@ Milestones are built in order. Each milestone is merged to `master` only when it
 - The per-day table and the P1 → P3 gaps are produced by `report`.
 - The ablation table is complete.
 
+## M7b — Improvement ladder (E9, only if triggered)
+
+**Trigger:** after M7, `report` shows a missed target among G1–G8 ([05 §11](05-evaluation-protocol.md#11-targets-against-the-published-results)), or H1 fails. Otherwise skip this milestone and record "not triggered" in the report.
+
+**Tasks:**
+
+- Implement the rungs as specified in [04 §15](04-method-psnet.md#15-improvement-ladder-rungs), in order:
+  - R1: `training.ensemble_members`;
+  - R2: `inference.binned_tta`;
+  - R3: `models/psnet_mil.py`;
+  - R4: `fuse --weights inner` with a B1/B3 run.
+- Follow the rules of [05 §12](05-evaluation-protocol.md#12-improvement-ladder):
+  - climb one rung at a time;
+  - stop at the first rung that meets all targets;
+  - log every rung in Table H.
+- Run the confirmation evaluation of the selected configuration: P1 repeats 5–9 and P2 seeds 10–19.
+
+**DoD:**
+
+- Table H lists every rung run, with its results.
+- Headline numbers come from the confirmation runs.
+- No choice inside any rung used outer test patties. A test checks that R4 weights are computed from `predictions_val.csv` only.
+
 ## M8 — Interpretation (E5)
 
 **Tasks:**
@@ -154,23 +178,32 @@ Milestones are built in order. Each milestone is merged to `master` only when it
 - The band-importance figure marks the reference bands.
 - Every map is produced by a model that did not train on that patty. A test checks the fold provenance stored in the map metadata.
 
-## M9 — microNIR (E6)
+## M9 — microNIR and fusion (E6, E8)
 
 **Tasks:**
 
 - `configs/psnet_micronir.yaml` and `configs/baseline_micronir.yaml`.
-- Run P1 and P3 for PSNet and the baselines, on averaged spectra and on scans.
+- Run P1, P2 and P3 for PSNet and the baselines, on averaged spectra and on scans.
+- `experiments/fuse.py` and the `fuse` command ([04 §14](04-method-psnet.md#14-instrument-fusion)):
+  - fuse PSNet-HSI with PSNet-mNIR, and B1-HSI with B1-mNIR;
+  - use equal weights (primary) and inner-tuned weights (variant);
+  - cover P1, P2 and P3.
+- Test H5.
 
-**DoD:** the instrument comparison table is produced by `report`.
+**DoD:**
+
+- The instrument-comparison and fusion tables are produced by `report`.
+- `fuse` refuses two runs whose `splits.json` hashes differ (unit test).
 
 ## M10 — Report
 
 **Tasks:**
 
 - `report` over all final runs → `documentation/results/` containing:
-  - the tables A–F of [05 §10](05-evaluation-protocol.md#10-reporting);
+  - the tables A–H of [05 §10](05-evaluation-protocol.md#10-reporting);
   - the required figures;
-  - the H1–H4 decisions;
+  - the H1–H5 decisions;
+  - the target table G1–G8, with every claim worded per the claim rules of [05 §11](05-evaluation-protocol.md#11-targets-against-the-published-results);
   - the mandatory caveat.
 
 **DoD:**

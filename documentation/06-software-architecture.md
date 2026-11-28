@@ -45,6 +45,7 @@
 │   │   ├── base.py                 PattyModel protocol, PattyPredictions
 │   │   ├── psnet_net.py            the torch nn.Module (04 §4)
 │   │   ├── psnet.py                PsnetModel: PattyModel adapter (fit / predict / save / load)
+│   │   ├── psnet_mil.py            attention-pooling head for ladder rung R3 (04 §15)
 │   │   └── baselines.py            PlsDa, PcaLda, PlsrLevel, ReferenceHierarchy
 │   ├── training/
 │   │   ├── sampling.py             per-epoch pixel sampler (k per patty), torch Dataset
@@ -62,7 +63,8 @@
 │   │   ├── audit.py                E0
 │   │   ├── evaluate.py             runs any PattyModel over any protocol → run directory
 │   │   ├── final.py                final all-patty model
-│   │   └── compare.py              hypothesis tests H1–H4 across runs
+│   │   ├── fuse.py                 late fusion / stacking of two completed runs (04 §14, R4)
+│   │   └── compare.py              hypothesis tests H1–H5 and targets G1–G8 across runs
 │   └── utils/
 │       ├── seeding.py              seed_everything, derived fold seeds
 │       ├── logging_setup.py        stdlib logging configuration
@@ -183,8 +185,8 @@ class Fold:
     protocol: Literal["p1", "p2", "p3"]
     repeat: int
     fold: int
-    train: tuple[str, ...]    # patty codes
-    val: tuple[str, ...]      # inner validation (may be empty)
+    train: tuple[str, ...]    # patty codes; the outer training set is train ∪ val
+    val: tuple[str, ...]      # inner validation; depends only on the fold, not on the instrument
     test: tuple[str, ...]
 
 def make_folds(catalog: Catalog, protocol: str, cfg: EvaluationConfig) -> list[Fold]: ...
@@ -252,12 +254,15 @@ training:
   label_smoothing: 0.05
   level_loss_weight: 0.5
   huber_delta: 1.0
+  ensemble_members: 1     # ladder rung R1 uses 5 (04 §15)
   standardisation_max_pixels: 200000
   augment:
     binning: {p: 0.5, sizes: [2, 4]}
     tilt: {p: 0.5, max_slope: 0.05}
     shift: {p: 0.3, max_bands: 1.0}
     noise: {p: 1.0, sigma: 0.002}
+inference:
+  binned_tta: false       # ladder rung R2 (04 §15)
 evaluation:
   protocols: [p1, p2]
   p1: {n_splits: 5, n_repeats: 5}
@@ -279,6 +284,7 @@ runs/20261201-143012_psnet-hsi_p1/
 │                             catalogue hash, cache manifest hash, command line
 ├── splits.json               list of Fold objects
 ├── predictions.csv           one row per (protocol, repeat, fold, patty)
+├── predictions_val.csv       inner-validation patties per fold (input to fusion and stacking weights)
 ├── fold_metrics.csv          one row per fold: all scalar metrics (input to the corrected t-test)
 ├── metrics.json              per protocol: mean, sd, 95 % CI of every metric
 ├── training_log.csv          PSNet: repeat, fold, epoch, train_loss, val_loss, lr, seconds
@@ -295,6 +301,8 @@ runs/20261201-143012_psnet-hsi_p1/
 protocol, repeat, fold, code, cell, day, true_type, true_level, true_compliance,
 pred_type, p_C, p_PP, p_SP, p_CP, lvl_PP, lvl_SP, lvl_CP, pred_level, pred_compliance, n_instances
 ```
+
+`predictions_val.csv` has the same columns. It always holds predictions from a model fitted on the fold's `train` patties only. PSNet produces it naturally. Baselines, which select components on `train ∪ val`, produce it with one extra fit on `train`.
 
 ## 8. Data flow
 
@@ -329,7 +337,8 @@ flowchart LR
 | `predict` | Predicts patties with a saved model | `--model`, `--codes …` or `--all` |
 | `importance` | Band importance for a run | `--run` |
 | `maps` | Chemical maps from a run's instance outputs | `--run`, `--codes` |
-| `report` | Tables, figures and H1–H4 tests across runs | `RUN …`, `--out` |
+| `fuse` | Late fusion (E8) or stacking (R4) of two completed runs with identical splits → a new run directory | `RUN_A RUN_B`, `--weights {equal,inner}` |
+| `report` | Tables A–H, figures, H1–H5 tests and targets G1–G8 across runs | `RUN …`, `--out` |
 
 ## 10. Caches
 
@@ -379,5 +388,6 @@ Pre-processing during training runs on the GPU, using `spectra.preprocess_torch`
 
 - **New model:** implement `PattyModel`, add a `model.kind` in `config.py`, and add a factory entry. No change to the evaluation is needed.
 - **New input representation:** implement `InstanceSource`.
+- **Fusion and stacking:** these operate on completed runs through `fuse`, so they need no model code. `fuse` refuses runs whose `splits.json` hashes differ.
 - **New protocol:** add a generator to `splits.py`, together with its invariants and tests.
 - **Calibration transfer (future work):** a source pair plus a new protocol that trains on one instrument and tests on the other. The patty codes are shared, so the splits carry over.

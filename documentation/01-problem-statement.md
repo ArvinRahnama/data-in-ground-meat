@@ -8,7 +8,7 @@ The official methods (ELISA, HPLC, DNA-based) are destructive and slow. NIR spec
 
 ## 2. Objective
 
-Build **one** detection-and-classification method, PSNet (see [04](04-method-psnet.md)), for the public León-Ecay dataset ([02](02-dataset.md)). Evaluate it rigorously against the reference chemometric approach ([05](05-evaluation-protocol.md)).
+Build **one** detection-and-classification method, PSNet (see [04](04-method-psnet.md)), for the public León-Ecay dataset ([02](02-dataset.md)), with the explicit goal of **beating the reference study's published results**. Evaluate it rigorously against the reference chemometric approach ([05](05-evaluation-protocol.md)). Concrete numeric targets are set per task and instrument ([05 §11](05-evaluation-protocol.md#11-targets-against-the-published-results)).
 
 ## 3. Tasks
 
@@ -55,5 +55,8 @@ The pre-registered hypotheses and decision rules are in [05 §9](05-evaluation-p
 1. On T1, PSNet must beat the reproduced reference PLS-DA under the primary protocol by a statistically supported margin.
 2. On T3, PSNet must be at least as good as the reference hierarchy.
 3. Its performance drop under leave-one-day-out must be no larger than the reference's.
+4. On the paper-comparable split (P2, mean of 10 seeds), PSNet must meet or exceed the article's published test numbers. These are targets G1–G8 in [05 §11](05-evaluation-protocol.md#11-targets-against-the-published-results), and the claim "better than the article" is allowed only under the claim rules there.
+5. Fusing the two instruments must beat the better single instrument (H5). The reference study compared the instruments but never combined them.
+6. If a target is missed, improvement may only use the pre-declared ladder ([05 §12](05-evaluation-protocol.md#12-improvement-ladder)).
 
 If these fail, the final report must say so plainly. The recommended model is then whichever wins under the protocols in [05](05-evaluation-protocol.md).

@@ -25,6 +25,10 @@ For every beef patty it answers four questions and draws a map:
 - **Training:** it learns from the ~560,000 masked pixel spectra of the dataset. Every pixel inherits the label of its patty.
 - **Patty decision:** each patty's decision averages the predictions of all its pixels. The same network also reads the hand-held microNIR scans.
 
+The two instruments can also be fused at the patty level.
+
+**Goal:** beat the published results of the reference study. Concrete targets per task and instrument are set in [05 §11](documentation/05-evaluation-protocol.md#11-targets-against-the-published-results). If a target is missed, the model may be improved only through a pre-declared ladder of steps, never by tuning on test data.
+
 PSNet is compared against a faithful reproduction of the reference chemometric models (PLS-DA and PCA-LDA on mean spectra). All evaluation is done at the patty level, with leakage-free splits. There is also an explicit stress test for the acquisition-day confound found in the dataset. See [04 — Method](documentation/04-method-psnet.md) and [05 — Evaluation](documentation/05-evaluation-protocol.md).
 
 ## Repository layout

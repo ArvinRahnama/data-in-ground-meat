@@ -78,6 +78,14 @@ For each variant we report RMSE, MAE, bias and R², plus RPD = SD(y)/RMSE. Resul
 - **False-accusation rate**: the share of `C` and `<=3%` patties labelled `>3%`.
 - 3 × 3 confusion matrix.
 
+**Comparability metrics**
+
+These mirror how the reference study reports results ([§11](#11-targets-against-the-published-results)):
+
+- **Within-protein compliance accuracy:** among patties of true protein *p*, the accuracy of the `<=3%` vs `>3%` decision. This is the equivalent of the reference hierarchy's node 2.
+- **Per-protein T3 accuracy:** T3 accuracy restricted to C plus the patties of protein *p*. This is the equivalent of the reference per-protein models (Tables 3–4 of the article).
+- **Joint accuracy:** type and compliance both correct, over 7 classes: C, and PP / SP / CP × `<=3%` / `>3%`.
+
 **Pixel level (descriptive only)**
 
 - Pixel accuracy.
@@ -118,7 +126,7 @@ These reproduce the reference study's models in Python ([ADR-0004](adr/0004-pyth
 - **Corrected resampled t-test** (Nadeau & Bengio, 2003), on per-fold differences `d` in balanced accuracy over the 25 folds:
   `t = mean(d) / sqrt((1/25 + n_test/n_train) · var(d))`, with `n_test/n_train = 48/192` and df = 24.
 - **McNemar's exact test** on the T1 correctness of the repeat-0 pooled predictions.
-- Holm correction over the hypothesis family H1–H4.
+- Holm correction over the hypothesis family H1–H5.
 
 **Label-permutation control (E7)**
 
@@ -137,8 +145,10 @@ These reproduce the reference study's models in Python ([ADR-0004](adr/0004-pyth
 | **E5** | Interpretation | PSNet, B1 | P1 repeat 0 | E5a band-importance curves. E5b optional top-10-window retrain. E5c out-of-fold chemical maps for all 240 patties. |
 | **E6** | microNIR | PSNet-mNIR, B1, B2, RH | P1, P3 | Instrument comparison on identical patties and splits |
 | **E7** | Permutation control | PSNet, B1 | P1 repeat 0 | Chance-level check ([§7](#7-statistics)) |
+| **E8** | Instrument fusion | PSNet-HSI ⊕ PSNet-mNIR; B1-HSI ⊕ B1-mNIR | P1, P2, P3 | Late fusion of patty probabilities and levels ([04 §14](04-method-psnet.md#14-instrument-fusion)); H5 |
+| **E9** | Improvement ladder (conditional) | PSNet rungs R1–R4 | P1, P2, then confirmation repeats | Run only if a target of [§11](#11-targets-against-the-published-results) or H1 is missed ([§12](#12-improvement-ladder)) |
 
-**Order of execution:** E0 → E1 (gate) → E7 → E2 → E3 → E4 → E5 → E6.
+**Order of execution:** E0 → E1 (gate) → E7 → E2 → E3 → E4 → E5 → E6 → E8 → E9 (only if triggered).
 
 ## 9. Pre-registered hypotheses and decision rules
 
@@ -148,6 +158,7 @@ These reproduce the reference study's models in Python ([ADR-0004](adr/0004-pyth
 | **H2** | Under P1, PSNet's T3 macro-F1 is non-inferior to RH (margin 1 pp) | bootstrap CI of the difference > −1 pp |
 | **H3** | PSNet's P1 → P3 drop in T1 balanced accuracy ≤ the drop of the best baseline | bootstrap CI of the difference of drops |
 | **H4** | Under P1, PSNet's T0 sensitivity on 1 % patties is ≥ 0.80 | Wilson 95 % CI lower bound reported |
+| **H5** | Under P1, fused PSNet (HSI ⊕ microNIR) has a higher T1 balanced accuracy than the better single-instrument PSNet | corrected t-test, one-sided, Holm-adjusted α = 0.05 |
 
 | Outcome | Decision |
 |---|---|
@@ -156,6 +167,8 @@ These reproduce the reference study's models in Python ([ADR-0004](adr/0004-pyth
 | H1 ✘ | Say so plainly. Recommend the best baseline for T1. PSNet remains the map model only if its P1 balanced accuracy is within 2 pp of the best baseline. |
 | E0 day probe accuracy ≥ 0.80 with p < 0.01 | Every P1/P2 headline number must be shown next to its P3 number, in the same table |
 | E7 above chance | Stop: there is a leakage bug. No results may be reported until it is fixed. |
+| Claiming "better than the published results" | Allowed only under the claim rules of [§11](#11-targets-against-the-published-results) |
+| A target of §11 or H1 missed | Climb the improvement ladder of [§12](#12-improvement-ladder); never tune on test folds |
 
 ## 10. Reporting
 
@@ -175,6 +188,8 @@ Every evaluation run writes machine-readable outputs ([06 §7](06-software-archi
 - **D.** Per-day P3 results.
 - **E.** Ablations.
 - **F.** Hypothesis tests with p-values and decisions.
+- **G.** Published results vs ours: targets G1–G8 with met / not met ([§11](#11-targets-against-the-published-results)).
+- **H.** Improvement-ladder log: every rung run, its results, and the confirmation numbers ([§12](#12-improvement-ladder)). Only if E9 was triggered.
 
 **Required figures**
 
@@ -189,3 +204,56 @@ Every evaluation run writes machine-readable outputs ([06 §7](06-software-archi
 **Required caveat**, verbatim in every results summary:
 
 > All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 11. Targets against the published results
+
+The project goal is to **beat the reference study** (León-Ecay et al., *Food Control* 181, 2026). Its test results come from **one** random 70:30 split, reported for the best pre-processing per model. Our closest equivalent is P2. We judge the targets on the **mean over the 10 P2 seeds**, which is stricter than a single split. The published numbers below are copied from the article (Tables 2–5 and text).
+
+| ID | Task, measured as | Instrument | Published best (test) | Target (P2, mean of 10 seeds) |
+|---|---|---|---|---|
+| G1 | T1 type: accuracy | HSI | 97.42 % (PLS-DA, 2nd der + SNV + MC); LDA 94.64 % | **≥ 97.4 %** |
+| G2 | T1 type: accuracy | microNIR | 98.61 % (PLS-DA); LDA 97.42–97.72 % | **≥ 98.6 %** |
+| G3 | Within-protein compliance (hierarchy node 2) | HSI | PP 100 %, SP 83.34 %, CP 88.89 % | **≥ 95 %** for every protein |
+| G4 | Within-protein compliance (hierarchy node 2) | microNIR | PP 94.44 %, SP 94.44 %, CP 100 % | **≥ 95 %** for every protein |
+| G5 | Per-protein T3 (C, `<=3%`, `>3%`) | HSI | 100 % for PP, SP and CP (LDA, best pre-processing) | **≥ 97 %** for every protein |
+| G6 | Per-protein T3 (C, `<=3%`, `>3%`) | microNIR | > 89.42 % overall; LDA 100 % for SP and CP | **≥ 97 %** for every protein |
+| G7 | T2 level: RMSE, RPD | both | not reported | new result; aim RPD ≥ 3 |
+| G8 | T0 sensitivity on 1 % patties | both | "1 % detectable", with no per-level figure | **≥ 0.80** (H4); aim ≥ 0.95 |
+
+**How the targets were set:**
+
+- **Where the article reports 100 %, it can only be matched, not beaten.** G5 and G6 allow on average at most one error among the 36 P2 test patties of C plus that protein. That is the most a lucky single split can hide.
+- **G3 and G4 aim for a clear gain** where the reference hierarchy was weakest (SP and CP on HSI).
+- **With fusion:** if instrument fusion (E8) is used, its result counts against the better of the HSI and microNIR targets.
+
+**Claim rules:**
+
+1. **"Matches the published results"** for an instrument: every applicable target among G1–G6 is met.
+2. **"Better than the published method"**: H1 holds (PSNet beats the *reproduced* reference models on identical P1 splits) **and** G1, or G2 for microNIR, is met.
+3. **Every claim shows P3 alongside:** it reports the leave-one-day-out (P3) number next to it, and carries the caveat of [§10](#10-reporting).
+4. **Published numbers are quoted exactly as printed.** They are never re-derived or re-interpreted.
+
+## 12. Improvement ladder
+
+**When it is used:** if PSNet misses a target of §11 or H1, it may be improved **only** by the rungs below.
+
+**What is fixed now:** the rungs, their order, and every rule. All of this is set before any PSNet result exists, so improvement cannot turn into tuning on test patties. The technical definitions are in [04 §15](04-method-psnet.md#15-improvement-ladder-rungs), and the rationale is in [ADR-0007](adr/0007-pre-declared-improvement-ladder.md).
+
+| Rung | Change | What is chosen, and on what |
+|---|---|---|
+| R1 | **Seed ensemble**: 5 PSNets per fold, outputs averaged | nothing (fixed at 5 members) |
+| R2 | **Binned test-time inference**: predict on means of 4 random pixels, averaged over 4 draws | nothing |
+| R3 | **Attention pooling head** (multiple-instance learning) fine-tuned on the PSNet encoder | early stopping on inner validation only |
+| R4 | **Stacking with the reference model**: `w · PSNet + (1 − w) · B1/B3` | `w ∈ {0.25, 0.5, 0.75}`, per fold, by inner-validation log-loss |
+
+**Rules:**
+
+1. **Trigger.** A rung is run only if the configuration before it misses at least one target of §11 or H1. Rungs are cumulative: R2 includes R1, and so on.
+2. **Stop.** Stop at the first rung that meets all targets. Never climb further "to see if it gets better".
+3. **Report everything.** Every rung that was run is reported in Table H, including those that did not help.
+4. **No test peeking.** No choice inside a rung may use outer test patties.
+5. **Confirmation.** Choosing the rung uses outer-fold results, so the selected configuration is re-evaluated on **fresh repeats**: P1 repeats 5–9 and P2 seeds 10–19.
+   - The headline numbers come from these confirmation runs.
+   - The report states how many rungs were tried.
+   - Because the patties are the same, this limits but cannot remove selection bias. The report says so.
+6. **Instrument fusion (E8) is not a rung.** It is always run and reported as its own experiment.

@@ -11,7 +11,7 @@ PSNet is a compact multi-task **1D convolutional network** (≈ 0.1 M parameters
 - **Training:** it learns from all masked HSI pixels of the training patties. Every pixel inherits its patty's labels.
 - **Patty decision:** it aggregates the predictions of **all** the patty's pixels.
 
-The same network reads microNIR scans ([§10](#10-micronir-variant)).
+The same network reads microNIR scans ([§10](#10-micronir-variant)), and the two instruments can be fused at the patty level ([§14](#14-instrument-fusion)). If PSNet misses its targets, it may be improved only through the pre-declared rungs of [§15](#15-improvement-ladder-rungs).
 
 ```
 pixel spectrum (256 bands, reflectance)
@@ -211,3 +211,61 @@ The final model is trained on **all 240 patties** with no validation split. Its 
 | PP vs CP confusion (both legumes); C and CP overlapping in the reference PCA | Per-class confusion and sensitivity reporting; channel ablation (E4) |
 | Patty-size bias (more pixels, more weight) | Fixed `k` pixels per patty per epoch |
 | A single seed giving a lucky result | 5 × 5 repeated CV; seeds derived per fold; results reported as mean ± SD with CIs |
+
+## 14. Instrument fusion
+
+**Why fuse:** both instruments measured the **same 240 patties on the same face**. They are complementary: a point device that averages a large spot, and an imaging device that resolves pixels, so their errors are likely to be partly independent. The reference study compared the instruments but never combined them. Its microNIR results were the stronger ones: 98.61 % for T1 and > 94 % in the hierarchy, against 97.42 % and > 83 % for HSI. The decision is recorded in [ADR-0006](adr/0006-late-fusion-of-instruments.md).
+
+**Rule:** fusion is **late fusion at the patty level** of two runs that used identical splits (their `splits.json` hashes must match). For each patty:
+
+```
+p_fused        = w · p_HSI + (1 − w) · p_mNIR                    # type probabilities, (4,)
+level_fused[k] = w · ŷ_HSI[k] + (1 − w) · ŷ_mNIR[k],  k ∈ {PP, SP, CP}
+```
+
+The decisions (T0–T3) then follow [§7](#7-inference-and-patty-decisions) applied to `p_fused` and `level_fused`.
+
+| Variant | Weight `w` |
+|---|---|
+| **Primary** | `w = 0.5`, with no tuning |
+| Tuned | `w ∈ {0.25, 0.5, 0.75}`, chosen per fold by the log-loss of the fused type probabilities on the fold's inner-validation patties. Both runs predict the same inner-validation patties, because the inner split depends only on the fold. |
+
+**Applied the same way to the baselines** (B1-HSI ⊕ B1-mNIR and B3 levels), so the comparison stays fair.
+
+**Not in scope yet:** early fusion (concatenated spectra) and mid-level fusion (concatenated embeddings) are future work. They need a model with two input sources.
+
+**Practical note:** fused results require both instruments at inspection time. The report must state this.
+
+## 15. Improvement ladder rungs
+
+The ladder's governance (trigger, stop rule, confirmation) is defined in [05 §12](05-evaluation-protocol.md#12-improvement-ladder). These are the technical definitions, and they are fixed now.
+
+**R1 — Seed ensemble**
+
+- Train `M = 5` PSNets per fold, with seeds `seed_fold + 100 · m` (m = 1…5), on the same inner split.
+- **Type:** patty type probabilities are averaged over the members.
+- **Level:** the patty level is the mean of the members' patty-level medians.
+
+**R2 — Binned test-time inference**
+
+- **Grouping:** for each test patty, randomly permute its pixels and split them into consecutive groups of 4. The last group may be smaller.
+- **Input:** each group's mean reflectance spectrum is one input. This matches the binning augmentation of [§6](#6-training).
+- **Aggregation:** group outputs are aggregated as in [§7](#7-inference-and-patty-decisions).
+- **Repeats:** this is done for 4 seeded permutations, and their patty outputs are averaged.
+
+**R3 — Attention pooling head (multiple-instance learning)**
+
+- **Starting point:** the trained encoder from R1 or R2, using the first member.
+- **Pooling:** encoder pixel embeddings `hᵢ` are pooled with gated attention (Ilse et al., 2018):
+  `aᵢ = softmaxᵢ(wᵀ(tanh(V hᵢ) ⊙ sigmoid(U hᵢ)))`, `h_bag = Σ aᵢ hᵢ`, with `V, U ∈ ℝ^{32×64}`.
+  `h_bag` feeds the same two heads.
+- **Bags and loss:** a bag is 256 random pixels of one patty, redrawn every epoch, with 8 bags per patty per epoch. The loss is that of [§5](#5-targets-and-loss) at bag level.
+- **Optimisation:** the encoder is fine-tuned at lr 5e-4 and the heads at 2e-3, for at most 20 epochs. Early stopping (patience 5) uses the patty-level loss on inner validation.
+- **Inference:** a test patty is one bag of all its pixels.
+- **Maps:** the attention weights `aᵢ` are an extra map layer.
+
+**R4 — Stacking with the reference model**
+
+- **Type:** `p = w · p_PSNet + (1 − w) · p_B1`.
+- **Level:** `ŷ[k] = w · ŷ_PSNet[k] + (1 − w) · ŷ_B3[k]`.
+- **Choosing `w`:** `w ∈ {0.25, 0.5, 0.75}` per fold, by inner-validation log-loss. For this choice, B1 and B3 are refitted on the fold's inner-train patties, so that they predict the inner-validation patties out-of-sample. The outer prediction uses B1 and B3 fitted on the full outer-training set.
