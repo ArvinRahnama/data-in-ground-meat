@@ -9,16 +9,21 @@ yet: it exits with ``EXIT_NOT_IMPLEMENTED`` and names the milestone that deliver
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from data_in_beef import __version__
+from data_in_beef.config import PathsConfig, load_paths
+from data_in_beef.errors import DataInBeefError
 from data_in_beef.utils.logging_setup import LOG_LEVELS, configure_logging
 
 __all__ = [
     "COMMANDS",
+    "DEFAULT_PATHS_FILE",
+    "EXIT_FAILURE",
     "EXIT_NOT_IMPLEMENTED",
     "EXIT_OK",
     "Command",
@@ -29,8 +34,10 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 EXIT_OK = 0
+EXIT_FAILURE = 1
 # argparse already uses exit code 2 for usage errors.
 EXIT_NOT_IMPLEMENTED = 3
+DEFAULT_PATHS_FILE = Path("configs/paths.yaml")
 
 PROTOCOLS = ("p1", "p2", "p3")
 DEVICES = ("auto", "cuda", "cpu")
@@ -73,21 +80,62 @@ def _config_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _catalog_arguments(parser: argparse.ArgumentParser) -> None:
-    """Register the options of ``catalog``."""
+def _data_root_argument(parser: argparse.ArgumentParser) -> None:
+    """Register the dataset-root override."""
     parser.add_argument(
         "--data-root",
         type=Path,
         metavar="DIR",
-        help="dataset root (default: configs/paths.yaml, overridden by DIB_DATA_ROOT)",
+        help="dataset root (default: the paths file, overridden by DIB_DATA_ROOT)",
+    )
+
+
+def _catalog_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the options of ``catalog``."""
+    _data_root_argument(parser)
+    parser.add_argument(
+        "--skip-real-checks",
+        action="store_true",
+        help="skip the checks specific to the real dataset (for other or synthetic datasets)",
     )
 
 
 def _cache_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the options of ``cache``."""
+    _data_root_argument(parser)
     parser.add_argument(
         "--force", action="store_true", help="rebuild the caches even if valid ones exist"
     )
+
+
+def _paths(args: argparse.Namespace) -> PathsConfig:
+    """Load the paths configuration and apply a ``--data-root`` override."""
+    paths = load_paths(args.paths)
+    data_root: Path | None = getattr(args, "data_root", None)
+    if data_root is not None:
+        paths = dataclasses.replace(paths, data_root=data_root.resolve())
+    return paths
+
+
+def _handle_catalog(args: argparse.Namespace) -> int:
+    """Run ``catalog``."""
+    from data_in_beef.experiments.prepare import run_catalog  # noqa: PLC0415 - keep --help fast
+
+    catalog = run_catalog(_paths(args), check_real_dataset=not args.skip_real_checks)
+    print(f"catalogue: {len(catalog)} patties, {sum(catalog.n_pixels)} pixels")
+    return EXIT_OK
+
+
+def _handle_cache(args: argparse.Namespace) -> int:
+    """Run ``cache``."""
+    from data_in_beef.experiments.prepare import run_cache  # noqa: PLC0415 - keep --help fast
+
+    cache = run_cache(_paths(args), force=args.force)
+    print(
+        f"cache: {cache.manifest['n_patties']} patties, {cache.manifest['n_pixels']} pixels, "
+        f"{cache.manifest['n_scans']} scans in {cache.root}"
+    )
+    return EXIT_OK
 
 
 def _splits_arguments(parser: argparse.ArgumentParser) -> None:
@@ -165,9 +213,9 @@ def _report_arguments(parser: argparse.ArgumentParser) -> None:
 
 COMMANDS: tuple[Command, ...] = (
     Command("catalog", "index the 240 patties and validate the dataset layout", "M1",
-            _catalog_arguments),
+            _catalog_arguments, _handle_catalog),
     Command("cache", "build the HSI pixel cache and the microNIR scan cache", "M1",
-            _cache_arguments),
+            _cache_arguments, _handle_cache),
     Command("splits", "write the folds of a protocol for inspection", "M2", _splits_arguments),
     Command("audit", "run the acquisition-day confound audit (E0)", "M4", _config_arguments),
     Command("evaluate", "evaluate a model configuration over a split protocol", "M3",
@@ -198,6 +246,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--log-level", choices=LOG_LEVELS, default="INFO", help="logging verbosity (default: INFO)"
+    )
+    parser.add_argument(
+        "--paths",
+        type=Path,
+        default=DEFAULT_PATHS_FILE,
+        metavar="YAML",
+        help=f"paths configuration (default: {DEFAULT_PATHS_FILE.as_posix()})",
     )
     subparsers = parser.add_subparsers(
         title="commands", dest="command", required=True, metavar="COMMAND"
@@ -233,4 +288,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             command.milestone,
         )
         return EXIT_NOT_IMPLEMENTED
-    return command.handler(args)
+    try:
+        return command.handler(args)
+    except DataInBeefError as err:
+        logger.error("%s: %s", type(err).__name__, err)
+        return EXIT_FAILURE

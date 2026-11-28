@@ -3,11 +3,19 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from data_in_beef import __version__
-from data_in_beef.cli import COMMANDS, EXIT_NOT_IMPLEMENTED, Command, main
+from data_in_beef.cli import (
+    COMMANDS,
+    EXIT_FAILURE,
+    EXIT_NOT_IMPLEMENTED,
+    EXIT_OK,
+    Command,
+    main,
+)
 
 # The command list of 06-software-architecture.md, section 9.
 SPECIFIED_COMMANDS = {
@@ -89,6 +97,37 @@ def test_invalid_usage_exits_with_code_2(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as excinfo:
         main(argv)
     assert excinfo.value.code == 2
+
+
+def _paths_yaml(tmp_path: Path, data_root: Path) -> Path:
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    path = configs / "paths.yaml"
+    path.write_text(
+        f"data_root: {data_root.as_posix()}\ncache_dir: data/interim\nruns_dir: runs\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_catalog_and_cache_commands_on_synthetic_data(
+    synthetic_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _paths_yaml(tmp_path, synthetic_root)
+    assert main(["--paths", str(paths), "catalog", "--skip-real-checks"]) == EXIT_OK
+    assert (tmp_path / "data" / "interim" / "catalog.csv").is_file()
+    assert main(["--paths", str(paths), "cache"]) == EXIT_OK
+    assert "38 patties" in capsys.readouterr().out
+
+
+def test_dataset_errors_exit_with_failure(
+    synthetic_root: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    paths = _paths_yaml(tmp_path, synthetic_root)
+    with caplog.at_level(logging.ERROR, logger="data_in_beef"):
+        code = main(["--paths", str(paths), "catalog"])
+    assert code == EXIT_FAILURE
+    assert "expected 240 patties" in caplog.text
 
 
 def test_module_entry_point_runs() -> None:

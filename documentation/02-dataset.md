@@ -134,7 +134,7 @@ The decision is recorded in [ADR-0003](adr/0003-acquisition-day-confound.md).
 
 ## 8. microNIR CSV
 
-`microNIR/All_data.csv` is semicolon-separated, uses decimal commas, and starts with a UTF-8 BOM. It has 1,200 data rows, followed by **5 empty rows that must be dropped** *(verified)*.
+`microNIR/All_data.csv` is semicolon-separated, uses decimal commas, and starts with a UTF-8 BOM. It has 1,200 data rows, followed by **5 empty rows that must be dropped** *(verified)*. One of those rows holds a single space in the `914,294` column. pandas therefore reads that column as text and skips the decimal-comma conversion, so the reader converts it after dropping the empty rows *(verified)*.
 
 | Columns | Content |
 |---|---|

@@ -1,0 +1,6 @@
+# Locations of the dataset, the caches and the run outputs.
+# Relative paths are resolved against the repository root.
+# The environment variables DIB_DATA_ROOT, DIB_CACHE_DIR and DIB_RUNS_DIR override these values.
+data_root: Datasets/Burger-Dataset
+cache_dir: data/interim
+runs_dir: runs
