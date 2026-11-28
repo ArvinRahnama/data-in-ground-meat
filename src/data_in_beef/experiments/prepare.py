@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 from collections import Counter
 
-from data_in_beef.config import PathsConfig
+from data_in_beef.config import EvaluationConfig, PathsConfig, Protocol
 from data_in_beef.data.cache import CATALOG_FILE, DatasetCache, build_cache
 from data_in_beef.data.catalog import Catalog, build_catalog, validate_real_dataset
+from data_in_beef.splits import Fold, make_folds, save_folds
 
-__all__ = ["run_cache", "run_catalog"]
+__all__ = ["run_cache", "run_catalog", "run_splits"]
 
 logger = logging.getLogger(__name__)
 
@@ -42,3 +43,16 @@ def run_catalog(paths: PathsConfig, *, check_real_dataset: bool = True) -> Catal
 def run_cache(paths: PathsConfig, *, force: bool = False) -> DatasetCache:
     """Build the HSI pixel cache and the microNIR scan cache (or reuse an up-to-date one)."""
     return build_cache(paths.data_root, paths.cache_dir, force=force)
+
+
+def run_splits(
+    paths: PathsConfig, protocol: Protocol, config: EvaluationConfig | None = None
+) -> tuple[list[Fold], Catalog]:
+    """Generate the folds of a protocol from the cached catalogue and save them for inspection.
+
+    The folds are written to ``<runs_dir>/splits/<protocol>.json``.
+    """
+    catalog = Catalog.load(paths.cache_dir / CATALOG_FILE)
+    folds = make_folds(catalog, protocol, config or EvaluationConfig())
+    save_folds(paths.runs_dir / "splits" / f"{protocol}.json", folds, catalog)
+    return folds, catalog

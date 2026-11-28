@@ -23,7 +23,17 @@ __all__ = [
     "ENV_CACHE_DIR",
     "ENV_DATA_ROOT",
     "ENV_RUNS_DIR",
+    "PROTOCOLS",
+    "Channel",
+    "EvaluationConfig",
+    "InnerValConfig",
+    "P1Config",
+    "P2Config",
     "PathsConfig",
+    "PreprocessConfig",
+    "Protocol",
+    "SourceConfig",
+    "SourceKindName",
     "from_mapping",
     "load_paths",
     "read_yaml",
@@ -211,3 +221,73 @@ def load_paths(path: Path, environ: Mapping[str, str] | None = None) -> PathsCon
         cache_dir=resolve(raw.cache_dir, ENV_CACHE_DIR),
         runs_dir=resolve(raw.runs_dir, ENV_RUNS_DIR),
     )
+
+
+Protocol = Literal["p1", "p2", "p3"]
+PROTOCOLS: tuple[Protocol, ...] = ("p1", "p2", "p3")
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class P1Config:
+    """Repeated stratified k-fold cross-validation (05 section 4)."""
+
+    n_splits: int = 5
+    n_repeats: int = 5
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class P2Config:
+    """Paper-comparable stratified train/test split, repeated over seeds."""
+
+    test_fraction: float = 0.3
+    n_seeds: int = 10
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class InnerValConfig:
+    """Inner validation held out of each outer training set (05 section 4).
+
+    ``per_protein_cell`` patties of every protein cell and ``controls`` controls are held out.
+    When a fold misses cells (leave-one-day-out), ``fraction_when_cells_missing`` of every
+    available cell is held out instead.
+    """
+
+    per_protein_cell: int = 1
+    controls: int = 6
+    fraction_when_cells_missing: float = 0.15
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class EvaluationConfig:
+    """Which protocols to run and how their folds are generated."""
+
+    protocols: tuple[Protocol, ...] = ("p1", "p2")
+    p1: P1Config = dataclasses.field(default_factory=P1Config)
+    p2: P2Config = dataclasses.field(default_factory=P2Config)
+    inner_val: InnerValConfig = dataclasses.field(default_factory=InnerValConfig)
+    base_seed: int = 0
+    save_instance_outputs: bool = False
+
+
+Channel = Literal["snv", "sg1"]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class PreprocessConfig:
+    """PSNet input channels (04 section 3): SNV spectrum and SG first derivative of it."""
+
+    channels: tuple[Channel, ...] = ("snv", "sg1")
+    sg_window: int = 15
+    sg_polyorder: int = 2
+
+
+SourceKindName = Literal["hsi_pixels", "hsi_mean", "micronir_scans", "micronir_mean"]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class SourceConfig:
+    """Input representation; the band range applies to HSI sources only."""
+
+    kind: SourceKindName = "hsi_pixels"
+    band_start: int = 32
+    band_stop: int = 256

@@ -211,12 +211,29 @@ def _report_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _handle_splits(args: argparse.Namespace) -> int:
+    """Run ``splits``: print the size and training-class counts of every fold."""
+    from data_in_beef.experiments.prepare import run_splits  # noqa: PLC0415 - keep --help fast
+
+    folds, catalog = run_splits(_paths(args), args.protocol)
+    print(f"{len(folds)} folds of protocol {args.protocol}")
+    print("fold          train  val  test  training patties per type (C/PP/SP/CP)")
+    for fold in folds:
+        types = [catalog.patty(code).protein.label for code in fold.train]
+        counts = "/".join(str(types.count(label)) for label in ("C", "PP", "SP", "CP"))
+        print(
+            f"{fold.key:12s} {len(fold.train):6d} {len(fold.val):4d} {len(fold.test):5d}  {counts}"
+        )
+    return EXIT_OK
+
+
 COMMANDS: tuple[Command, ...] = (
     Command("catalog", "index the 240 patties and validate the dataset layout", "M1",
             _catalog_arguments, _handle_catalog),
     Command("cache", "build the HSI pixel cache and the microNIR scan cache", "M1",
             _cache_arguments, _handle_cache),
-    Command("splits", "write the folds of a protocol for inspection", "M2", _splits_arguments),
+    Command("splits", "write the folds of a protocol for inspection", "M2", _splits_arguments,
+            _handle_splits),
     Command("audit", "run the acquisition-day confound audit (E0)", "M4", _config_arguments),
     Command("evaluate", "evaluate a model configuration over a split protocol", "M3",
             _evaluate_arguments),

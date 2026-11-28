@@ -120,6 +120,7 @@ graph TD
   models --> domain
   data --> domain
   splits --> domain
+  splits --> data
   evaluation --> domain
 ```
 

@@ -6,7 +6,6 @@ import os
 import random
 
 import numpy as np
-import torch
 
 __all__ = ["MAX_FOLDS_PER_REPEAT", "derive_seed", "make_rng", "seed_everything"]
 
@@ -73,6 +72,9 @@ def seed_everything(seed: int, *, deterministic: bool = True) -> None:
         Request deterministic algorithms (warning only where none exists) and disable cuDNN
         autotuning.
     """
+    # torch is imported here so that seed derivation (used by the splits) never loads it.
+    import torch  # noqa: PLC0415
+
     random.seed(seed)
     np.random.seed(seed)  # noqa: NPY002 - safety net for third-party code on the legacy global RNG
     torch.manual_seed(seed)
