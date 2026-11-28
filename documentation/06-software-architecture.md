@@ -4,7 +4,7 @@
 
 1. **Correct by construction:** no leakage between patties, and fitted statistics confined to training folds. These are enforced by types and assertions, not by discipline alone.
 2. **Reproducible:** every number traces to a run directory holding its config, splits, environment, seeds and catalogue/cache hashes.
-3. **Testable without the data:** a synthetic mini-dataset that mimics the real file layout lets the whole pipeline run in CI.
+3. **Testable without the data:** a synthetic mini-dataset that mimics the real file layout lets the whole pipeline run on any machine, with no copy of the real dataset.
 4. **Simple:** few layers, plain functions, frozen dataclasses. One model interface for PSNet and the baselines.
 5. **Fast enough:** the pixel cache is memory-mapped and pre-processing runs on the GPU. One P1 run should finish in under an hour on the laptop GPU.
 
@@ -124,9 +124,14 @@ graph TD
 ```
 
 - Arrows point from importer to imported. Cycles are forbidden. A test (`tests/unit/test_architecture.py`) parses the imports and fails on any edge not in this graph.
+- **Shared leaves.** `domain`, `errors`, `config`, `utils` and the package root (`__version__`) may be imported by every package, so their edges are not drawn. In return they import almost nothing from the project:
+  - `domain` imports only `errors`;
+  - `config` imports `errors` and `domain`;
+  - `utils` imports `errors` and the root;
+  - `errors` imports nothing.
 - Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
 - Only `data`, `utils.runs`, `evaluation.reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system.
-- `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference` and `interpretation`.
+- `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation` and `utils.seeding` (which seeds torch). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
 
 ## 5. Core types and interfaces
 
@@ -369,7 +374,7 @@ data/interim/
 - **Spectra:** small cubes (e.g. 12 × 16 × 256) with masks; unfolded and mean files consistent with them; a matching `All_mean.mat`; an `All_data.csv` with BOM, decimal commas and trailing empty rows; day folders.
 - **Signal:** each class gets a known, separable spectral bump, so tests can assert that the models learn it.
 
-All integration tests and CI run on this fixture. Tests against the real dataset carry the `realdata` marker and run only when `DIB_DATA_ROOT` is set.
+All integration tests and the default test gate run on this fixture. Tests against the real dataset carry the `realdata` marker and run only when `DIB_DATA_ROOT` is set.
 
 ## 12. Performance budget
 

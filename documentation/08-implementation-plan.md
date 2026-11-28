@@ -24,7 +24,7 @@ Milestones are built in order. Each milestone is merged to `master` only when it
 - `pyproject.toml` with package metadata, dependencies ([07 §1](07-coding-standards.md#1-language-and-tooling)) and ruff / mypy / pytest configuration.
 - The `src/data_in_beef/` skeleton of [06 §2](06-software-architecture.md#2-repository-layout), with `__init__.py`, `__main__.py`, `cli.py` (sub-commands stubbed), `errors.py` and `utils/`.
 - Add `data/`, `runs/`, `__pycache__/`, `*.egg-info/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` and `.ipynb_checkpoints/` to `.gitignore`.
-- CI workflow (GitHub Actions, Python 3.12 and 3.14): format check, lint, mypy, pytest on the default markers.
+- There is no hosted CI. The quality gate of [07 §1](07-coding-standards.md#1-language-and-tooling) is run locally before every commit.
 
 **DoD:**
 
@@ -37,6 +37,7 @@ Milestones are built in order. Each milestone is merged to `master` only when it
 **Tasks:**
 
 - `domain.py`: `Protein`, `Compliance`, `Patty`, `parse_code` (control exception), `decide_compliance`, constants.
+- `config.py` and `configs/paths.yaml`: the strict YAML loader and the paths configuration, with `DIB_*` environment overrides ([06 §6](06-software-architecture.md#6-configuration)). `catalog` and `cache` need it.
 - `data/hsi_files.py`, `data/micronir_files.py`: readers with boundary validation ([02 §3–§8](02-dataset.md)).
 - `data/catalog.py`:
   - builds the catalogue from file names and the day folders;
