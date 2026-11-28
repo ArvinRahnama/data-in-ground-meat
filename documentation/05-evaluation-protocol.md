@@ -1,0 +1,191 @@
+# 05 — Evaluation protocol
+
+## 1. Principles
+
+1. **The patty is the unit of analysis.** Every split, every metric and every statistical test operates on patties ([ADR-0002](adr/0002-patty-is-the-unit-of-analysis.md)).
+2. **Same splits for every model.** PSNet and all baselines are evaluated on identical, saved splits.
+3. **Nothing data-dependent is fit outside the training patties of a fold.** This covers scaling, PCA, PLS, standardisation statistics, number of components and early stopping.
+4. **Repeat, don't cherry-pick.** Repeated CV replaces one random split. Pre-processing and hyperparameters are fixed a priori.
+5. **Stress-test the confound.** Every headline number has a leave-one-day-out counterpart ([ADR-0003](adr/0003-acquisition-day-confound.md)).
+6. **Pre-register.** The hypotheses and decision rules in [§9](#9-pre-registered-hypotheses-and-decision-rules) are fixed before PSNet is first evaluated on outer folds.
+
+## 2. Ground truth
+
+The ground truth comes from the sample catalogue ([02 §4](02-dataset.md#4-sample-code)):
+
+- **Protein type:** `t ∈ {C, PP, SP, CP}`, encoded as 0–3 in that order everywhere.
+- **Level:** `y ∈ {0, …, 6}` % w/w.
+- **Compliance:** `C` if `t = C`; `<=3%` if `y ≤ 3`; `>3%` if `y ≥ 4`.
+- **Cell:** `"{label}-{level}"`, giving 19 cells: `C-0` and 18 protein cells.
+
+## 3. What is predicted
+
+- **Per patty, the model outputs:**
+  - the T1 type and the 4 class probabilities;
+  - the T2 level;
+  - the derived T0 and T3.
+- **What is measured:** all metrics are computed from these patty outputs. Pixel-level numbers are descriptive only.
+
+## 4. Split protocols
+
+| ID | Name | Outer folds | Test patties per fold | Purpose |
+|---|---|---|---|---|
+| **P1** | Repeated stratified 5-fold CV, 5 repeats | 25 | 48 (12 C + 2 per protein cell) | **Primary** estimate and model comparison |
+| **P2** | Paper-comparable 70:30 split, 10 seeds | 10 | 72 (18 C + 3 per protein cell) | Comparability with the reference study, and split variance |
+| **P3** | Leave-one-day-out | 8 | 29–34 (one day folder) | Robustness to the acquisition-day confound |
+
+- **Stratification:** P1 and P2 stratify on the **cell** label. P1 uses `StratifiedKFold(5, shuffle=True, random_state=repeat)` on the 240-row patty table, with repeats 0–4. P2 uses seeds 0–9. Seed 0 of P2 is also reported alone as the "single split" number.
+- **P3 class coverage:** every P3 fold still trains on all four classes ([02 §7](02-dataset.md#7-acquisition-days-and-the-day-confound)). The split code **must** assert this.
+- **P3 level caveat:** level metrics (T2, T3) under P3 involve extrapolation for some days, for example `250122` holds all of PP-1 and PP-2. They are reported with that caveat.
+- **Inner validation** (PSNet early stopping, baseline component selection):
+  - PSNet holds out 24 inner-validation patties (1 per protein cell + 6 C). Under P3, where cells may be missing, it holds out 15 % of the training patties stratified by the available cells.
+  - Baselines use stratified inner 5-fold CV on the outer-training patties.
+
+**Invariants.** These are enforced in code and covered by tests:
+
+- **I1.** Inner-train, inner-validation and test are disjoint sets of patty codes within every fold.
+- **I2.** Splits are generated from the catalogue only. They are saved as `splits.json` together with the catalogue hash, and loaded, never regenerated, by every model run.
+- **I3.** For microNIR, the 5 scans of a patty always travel together.
+- **I4.** Fitted statistics are recomputed per fold. No cached statistic may cross folds.
+
+## 5. Metrics
+
+**T1 (protein type)**
+
+- Overall accuracy (%CC), **balanced accuracy (primary)** and macro-F1.
+- Per class, one-vs-rest: sensitivity `TP/(TP+FN)` and specificity `TN/(TN+FP)`. These are the reference study's metrics.
+- Confusion matrix, both counts and row-normalised.
+- Log-loss of the patty probabilities, as a calibration check.
+- Per-cell accuracy.
+
+**T0 (detection)**
+
+- Sensitivity, i.e. adulterated patties detected.
+- Specificity, i.e. controls correctly accepted.
+- **Sensitivity per level 1–6 %.** This is the detection-limit curve.
+
+**T2 (level)**, computed over protein patties in two variants:
+
+- *Conditional*: patties whose type was predicted correctly.
+- *End-to-end*: all protein patties, using the level read from the predicted type.
+
+For each variant we report RMSE, MAE, bias and R², plus RPD = SD(y)/RMSE. Results are given per protein and pooled, with predicted-vs-reference scatter plots.
+
+**T3 (compliance)**
+
+- Accuracy and macro-F1.
+- Sensitivity and specificity with `>3%` as the positive (illegal) class.
+- **False-accusation rate**: the share of `C` and `<=3%` patties labelled `>3%`.
+- 3 × 3 confusion matrix.
+
+**Pixel level (descriptive only)**
+
+- Pixel accuracy.
+- Distribution of pixel class fractions per cell.
+
+## 6. Baselines (reference models)
+
+These reproduce the reference study's models in Python ([ADR-0004](adr/0004-python-stack.md)).
+
+- **Input:** the patty mean spectra (`hsAllrec`, 224 bands).
+- **Pre-processing:** fixed a priori to the configurations the reference study reported for HSI. There is no per-fold search over pre-processing.
+- **Fairness note:** these configurations were already selected on this very dataset by its authors, which slightly favours the baselines. We accept that.
+
+| ID | Task | Pipeline | Tuned in inner CV |
+|---|---|---|---|
+| **B1** | T1 | SG 2nd derivative (w = 15, p = 2) → SNV → mean centring → PLS-DA: `PLSRegression(scale=False)` on one-hot Y, predict argmax | LV 1–20, max balanced accuracy, ties → fewer LV |
+| **B2** | T1 | SG 1st derivative (w = 15, p = 2) → mean centring → PCA → LDA | PCs 1–20 |
+| **B3** | T2 | Per protein *p*: SG 1st derivative → mean centring → PLSR trained on protein-*p* patties and controls (levels 0–6) | LV 1–20, min RMSE |
+| **RH** | T1 and T3 | Reference hierarchy. Node 1 = B2. Node 2 = per-protein PLS-DA `<=3%` vs `>3%` (1st derivative + MC). Level, for T2, from B3. | as above |
+
+- **PLS-DA decision rule:** argmax of Ŷ, instead of PLS_Toolbox's probability-of-membership rule. The difference is noted in reports.
+- **microNIR baselines:** the same pipelines, run (a) on the patty-averaged spectrum, as in the paper, and (b) on each scan, with predictions averaged per patty.
+
+## 7. Statistics
+
+**Point estimates and spread**
+
+- For each repeat `r`, the out-of-fold predictions of its 5 folds are pooled, so every patty is predicted exactly once. A metric `M_r` is computed on that pool.
+- We report the **mean ± SD over the 5 repeats**.
+
+**Confidence intervals**
+
+- 95 % CIs come from a **cluster bootstrap over patties** on the predictions pooled across repeats.
+- Each draw resamples 240 patties, stratified by cell, and keeps all of each patty's predictions. B = 2,000 draws, percentile intervals.
+
+**Model comparison under P1**
+
+- **Corrected resampled t-test** (Nadeau & Bengio, 2003), on per-fold differences `d` in balanced accuracy over the 25 folds:
+  `t = mean(d) / sqrt((1/25 + n_test/n_train) · var(d))`, with `n_test/n_train = 48/192` and df = 24.
+- **McNemar's exact test** on the T1 correctness of the repeat-0 pooled predictions.
+- Holm correction over the hypothesis family H1–H4.
+
+**Label-permutation control (E7)**
+
+- Permute the patty labels across patties, keeping the splits, and rerun B1 and PSNet on P1 repeat 0.
+- Balanced accuracy must stay within chance (25 % ± 7 pp). Anything higher signals leakage and blocks all reporting.
+
+## 8. Experiments
+
+| ID | Name | Models | Protocols | Main outputs |
+|---|---|---|---|---|
+| **E0** | Confound audit | PLS-DA probes | probe CV | 1) White-reference drift per day (`White-profile.mat`). 2) **Day probe**: classify `250131_01` vs `250205` controls (29 vs 29) from mean spectra; 5 × 5 CV accuracy and AUC; 1,000-permutation p-value; raw and B1 pre-processing. 3) PCA score plots coloured by day for the multi-day cells `C-0`, `SP-4`, `CP-1`. |
+| **E1** | Baselines | B1, B2, B3, RH | P1, P2, P3 | Full metric set. **Gate:** B1/B2 T1 accuracy under P2 must land near the paper's 85–97 %. Below 80 %, stop and debug the pipeline before E2. |
+| **E2** | PSNet | PSNet | P1, P2 | Full metric set; out-of-fold predictions saved for maps |
+| **E3** | Day robustness | PSNet, B1, B2, RH | P3 | Per-day and overall metrics; the gap `M(P1) − M(P3)` per model |
+| **E4** | Ablations and sensitivity | PSNet variants | P1 | A1 **mean-spectrum PSNet** (same network trained on patty means, augmented by means of random 50 % pixel subsets): do pixels help? A2 no augmentation. A3 single input channel (SNV only, SG1 only). A4 single-task heads. A5 aggregation (mean probabilities vs majority vote vs mean logits). S1 hyperparameter sensitivity ([04 §11](04-method-psnet.md#11-hyperparameters)), inner loop only. |
+| **E5** | Interpretation | PSNet, B1 | P1 repeat 0 | E5a band-importance curves. E5b optional top-10-window retrain. E5c out-of-fold chemical maps for all 240 patties. |
+| **E6** | microNIR | PSNet-mNIR, B1, B2, RH | P1, P3 | Instrument comparison on identical patties and splits |
+| **E7** | Permutation control | PSNet, B1 | P1 repeat 0 | Chance-level check ([§7](#7-statistics)) |
+
+**Order of execution:** E0 → E1 (gate) → E7 → E2 → E3 → E4 → E5 → E6.
+
+## 9. Pre-registered hypotheses and decision rules
+
+| ID | Hypothesis | Test |
+|---|---|---|
+| **H1** (primary) | Under P1, PSNet's T1 balanced accuracy exceeds the better of B1/B2 by ≥ 2 pp | corrected t-test, one-sided, Holm-adjusted α = 0.05 |
+| **H2** | Under P1, PSNet's T3 macro-F1 is non-inferior to RH (margin 1 pp) | bootstrap CI of the difference > −1 pp |
+| **H3** | PSNet's P1 → P3 drop in T1 balanced accuracy ≤ the drop of the best baseline | bootstrap CI of the difference of drops |
+| **H4** | Under P1, PSNet's T0 sensitivity on 1 % patties is ≥ 0.80 | Wilson 95 % CI lower bound reported |
+
+| Outcome | Decision |
+|---|---|
+| H1 ✔ and H3 ✔ | PSNet is the recommended model |
+| H1 ✔, H3 ✘ | PSNet's advantage may be day-driven. Report both; recommend the model with the higher **P3** balanced accuracy. |
+| H1 ✘ | Say so plainly. Recommend the best baseline for T1. PSNet remains the map model only if its P1 balanced accuracy is within 2 pp of the best baseline. |
+| E0 day probe accuracy ≥ 0.80 with p < 0.01 | Every P1/P2 headline number must be shown next to its P3 number, in the same table |
+| E7 above chance | Stop: there is a leakage bug. No results may be reported until it is fixed. |
+
+## 10. Reporting
+
+Every evaluation run writes machine-readable outputs ([06 §7](06-software-architecture.md#7-run-directory-and-output-files)). The final report is built from them by `report`, never by hand.
+
+**Required tables**
+
+- **A. Headline:** one row per model. Columns:
+  - T1 balanced accuracy under P1 (mean ± SD, CI);
+  - T1 accuracy under P2 (seed 0, and mean ± SD over seeds);
+  - T1 balanced accuracy under P3;
+  - T2 RMSE under P1;
+  - T3 macro-F1 under P1;
+  - T0 sensitivity at 1 %.
+- **B.** T1 per-class sensitivity and specificity (P1).
+- **C.** Per-cell accuracy (19 cells).
+- **D.** Per-day P3 results.
+- **E.** Ablations.
+- **F.** Hypothesis tests with p-values and decisions.
+
+**Required figures**
+
+- Confusion matrices (T1, T3).
+- Level scatter (T2).
+- Detection-limit curve (T0 sensitivity vs level).
+- P3 per-day bars.
+- E0 day-probe PCA.
+- Band importance.
+- Contact sheet of chemical maps.
+
+**Required caveat**, verbatim in every results summary:
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

@@ -1,0 +1,35 @@
+# Architecture decision records
+
+An ADR records one significant decision: its context, the decision itself, its consequences, and the alternatives that were rejected.
+
+- **When to write one:** for any decision that changes the method, the evaluation, the data format or the dependencies.
+- **Changing a decision:** ADRs are never edited after acceptance, apart from status links. To change a decision, add a new ADR that supersedes the old one.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-psnet-primary-algorithm.md) | PSNet, a pixel-level multi-task 1D CNN, is the primary algorithm | Accepted |
+| [0002](0002-patty-is-the-unit-of-analysis.md) | The patty is the unit of analysis | Accepted |
+| [0003](0003-acquisition-day-confound.md) | Acquisition-day confound: audit and leave-one-day-out stress test | Accepted |
+| [0004](0004-python-stack.md) | Python stack: NumPy / SciPy / scikit-learn / PyTorch | Accepted |
+| [0005](0005-pixel-cache-format.md) | Pixel cache: one memory-mapped float32 array with a CSV index | Accepted |
+
+## Template
+
+```markdown
+# NNNN — Title
+
+- Status: Proposed | Accepted | Superseded by NNNN
+- Date: YYYY-MM-DD
+
+## Context
+What forces are at play? What facts (with references) constrain the choice?
+
+## Decision
+The decision, stated in one or two sentences, then details.
+
+## Consequences
+What becomes easier, what becomes harder, what must now be done.
+
+## Alternatives considered
+Each alternative with the reason it was rejected.
+```

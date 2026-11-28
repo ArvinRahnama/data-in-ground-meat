@@ -1,0 +1,179 @@
+# 08 — Implementation plan
+
+Milestones are built in order. Each milestone is merged to `master` only when its **Definition of Done (DoD)** holds and the quality gate of [07 §1](07-coding-standards.md#1-language-and-tooling) passes. Sizes are relative: S < 1 day, M 1–3 days, L > 3 days.
+
+| # | Milestone | Size | Depends on | Produces |
+|---|---|---|---|---|
+| M0 | Scaffolding | S | — | buildable, testable empty package |
+| M1 | Domain and data layer | M | M0 | catalogue, readers, caches, synthetic fixture |
+| M2 | Spectra and splits | M | M1 | pre-processing (NumPy + torch), augmentation, P1/P2/P3 |
+| M3 | Evaluation core | M | M2 | metrics, statistics, run directories, `evaluate` loop |
+| M4 | E0 confound audit | S | M3 | audit report |
+| M5 | E1 baselines + E7 control | M | M4 | reference results, gate passed |
+| M6 | PSNet (E2) | L | M5 | PSNet results under P1 and P2 |
+| M7 | Robustness and ablations (E3, E4) | M | M6 | P3 results, ablation table |
+| M8 | Interpretation (E5) | M | M6 | band importance, chemical maps |
+| M9 | microNIR (E6) | S | M6 | instrument comparison |
+| M10 | Report | S | M7–M9 | `documentation/results/`, hypothesis decisions |
+
+## M0 — Scaffolding
+
+**Tasks:**
+
+- `pyproject.toml` with package metadata, dependencies ([07 §1](07-coding-standards.md#1-language-and-tooling)) and ruff / mypy / pytest configuration.
+- The `src/data_in_beef/` skeleton of [06 §2](06-software-architecture.md#2-repository-layout), with `__init__.py`, `__main__.py`, `cli.py` (sub-commands stubbed), `errors.py` and `utils/`.
+- Add `data/`, `runs/`, `__pycache__/`, `*.egg-info/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` and `.ipynb_checkpoints/` to `.gitignore`.
+- CI workflow (GitHub Actions, Python 3.12 and 3.14): format check, lint, mypy, pytest on the default markers.
+
+**DoD:**
+
+- `pip install -e ".[dev]"` works.
+- `python -m data_in_beef --help` lists all sub-commands.
+- The gate passes on an empty test suite plus one smoke test.
+
+## M1 — Domain and data layer
+
+**Tasks:**
+
+- `domain.py`: `Protein`, `Compliance`, `Patty`, `parse_code` (control exception), `decide_compliance`, constants.
+- `data/hsi_files.py`, `data/micronir_files.py`: readers with boundary validation ([02 §3–§8](02-dataset.md)).
+- `data/catalog.py`:
+  - builds the catalogue from file names and the day folders;
+  - cross-checks against `All_mean.mat` (`protein`, `percentage`, `allLabels`) and the microNIR CSV;
+  - hashes the catalogue.
+- `data/cache.py`: the pixel cache, coordinates, means and microNIR scans, plus a manifest ([06 §10](06-software-architecture.md#10-caches)).
+- `data/sources.py`: `HsiPixelSource`, `HsiMeanSource`, `MicroNirSource`.
+- `tests/conftest.py`: the synthetic mini-dataset.
+
+**DoD:**
+
+- All domain, reader and catalogue tests of [07 §8](07-coding-standards.md#8-testing) pass, including the `realdata` ones run locally.
+- `catalog` and `cache` succeed on the real data.
+- The cache has 559,855 pixel rows, and `open_cache()` detects a tampered file.
+
+## M2 — Spectra and splits
+
+**Tasks:**
+
+- `spectra/preprocess.py` (NumPy reference) and `spectra/preprocess_torch.py` (GPU twin).
+- `spectra/transformers.py`: SNV, SG derivative and mean-centring transformers for scikit-learn pipelines.
+- `spectra/augment.py`: binning, tilt, band shift, noise ([04 §6](04-method-psnet.md#6-training)).
+- `splits.py`: P1, P2, P3, the inner validation split, `validate_folds` and JSON I/O.
+
+**DoD:**
+
+- The pre-processing equivalence tests and the split invariant tests I1–I4 ([05 §4](05-evaluation-protocol.md#4-split-protocols)) pass.
+- `splits --protocol p3` prints 8 folds, each with all 4 classes in training.
+
+## M3 — Evaluation core
+
+**Tasks:**
+
+- `evaluation/metrics.py`: T0–T3 metric functions on a predictions table.
+- `evaluation/statistics.py`: cluster bootstrap, corrected resampled t-test, McNemar exact, Holm, Wilson.
+- `utils/runs.py`: run directory, `environment.json`, `DONE` marker.
+- `models/base.py`: `PattyModel`, `PattyPredictions.decisions()`.
+- `inference.py`: aggregation and decision rules.
+- `experiments/evaluate.py`: the single evaluation loop ([06 §5](06-software-architecture.md#5-core-types-and-interfaces)).
+- A trivial `MajorityClassModel` used only in tests, to exercise the loop end to end.
+
+**DoD:**
+
+- An end-to-end run on the synthetic fixture produces a complete run directory with the [06 §7](06-software-architecture.md#7-run-directory-and-output-files) structure.
+- The metric tests match hand-computed values.
+
+## M4 — E0 confound audit
+
+**Tasks:**
+
+- `experiments/audit.py`:
+  - white-reference drift per day;
+  - the day probe (`250131_01` vs `250205` controls) with 5 × 5 CV and a 1,000-permutation test;
+  - PCA score plots for the multi-day cells.
+- `configs/audit.yaml`.
+
+**DoD:**
+
+- The audit run directory contains `audit_report.md` with probe accuracy, AUC and p-value, plus the figures.
+- The result is copied into [02 §7](02-dataset.md#7-acquisition-days-and-the-day-confound) as a short "Audit result" paragraph.
+- The decision rule of [05 §9](05-evaluation-protocol.md#9-pre-registered-hypotheses-and-decision-rules) on reporting P3 alongside P1/P2 is applied from here on.
+
+## M5 — E1 baselines and E7 permutation control
+
+**Tasks:**
+
+- `models/baselines.py`: `PlsDa` (B1), `PcaLda` (B2), `PlsrLevel` (B3), `ReferenceHierarchy` (RH), with inner-CV component selection ([05 §6](05-evaluation-protocol.md#6-baselines-reference-models)).
+- `configs/baseline_hsi.yaml`.
+- Run P1, P2 and P3, and the E7 permutation control for B1.
+
+**DoD:**
+
+- **Gate:** B1 or B2 T1 accuracy under P2 is ≥ 80 % and near the paper's 85–97 %. Otherwise debug before continuing.
+- E7: B1 with permuted labels lands within 25 % ± 7 pp balanced accuracy.
+- Results are stored as run directories.
+
+## M6 — PSNet (E2)
+
+**Tasks:**
+
+- `models/psnet_net.py` (the network of [04 §4](04-method-psnet.md#4-network-architecture)) and `models/psnet.py` (the adapter).
+- `training/sampling.py`, `training/losses.py` and `training/trainer.py`, with AMP, early stopping, checkpointing and `training_log.csv`.
+- `configs/psnet_hsi.yaml` with the defaults of [04 §11](04-method-psnet.md#11-hyperparameters).
+- Measure the time per fold, and update [06 §12](06-software-architecture.md#12-performance-budget) if the budget is wrong.
+- Run E7 for PSNet, then P1 and P2.
+
+**DoD:**
+
+- The PSNet tests of [07 §8](07-coding-standards.md#8-testing) pass, including single-batch overfitting.
+- E7 for PSNet is at chance level.
+- The P1 and P2 run directories are complete, with instance outputs saved.
+
+## M7 — Robustness and ablations (E3, E4)
+
+**Tasks:**
+
+- Run P3 for PSNet, B1, B2 and RH.
+- Ablations A1–A5 as configs under `configs/ablations/`.
+- S1 sensitivity, inner loop only.
+
+**DoD:**
+
+- The per-day table and the P1 → P3 gaps are produced by `report`.
+- The ablation table is complete.
+
+## M8 — Interpretation (E5)
+
+**Tasks:**
+
+- `interpretation/band_importance.py`, with occlusion for PSNet and B1.
+- `interpretation/maps.py`, with out-of-fold maps for all 240 patties and per-cell contact sheets.
+- Optional E5b: retrain on the top-10 windows.
+
+**DoD:**
+
+- The band-importance figure marks the reference bands.
+- Every map is produced by a model that did not train on that patty. A test checks the fold provenance stored in the map metadata.
+
+## M9 — microNIR (E6)
+
+**Tasks:**
+
+- `configs/psnet_micronir.yaml` and `configs/baseline_micronir.yaml`.
+- Run P1 and P3 for PSNet and the baselines, on averaged spectra and on scans.
+
+**DoD:** the instrument comparison table is produced by `report`.
+
+## M10 — Report
+
+**Tasks:**
+
+- `report` over all final runs → `documentation/results/` containing:
+  - the tables A–F of [05 §10](05-evaluation-protocol.md#10-reporting);
+  - the required figures;
+  - the H1–H4 decisions;
+  - the mandatory caveat.
+
+**DoD:**
+
+- Every number in `documentation/results/` can be regenerated by one `report` command from the listed run directories.
+- The recommendation follows the decision rules of [05 §9](05-evaluation-protocol.md#9-pre-registered-hypotheses-and-decision-rules).

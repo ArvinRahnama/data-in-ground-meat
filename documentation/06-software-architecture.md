@@ -1,0 +1,383 @@
+# 06 — Software architecture
+
+## 1. Quality goals (in priority order)
+
+1. **Correct by construction:** no leakage between patties, and fitted statistics confined to training folds. These are enforced by types and assertions, not by discipline alone.
+2. **Reproducible:** every number traces to a run directory holding its config, splits, environment, seeds and catalogue/cache hashes.
+3. **Testable without the data:** a synthetic mini-dataset that mimics the real file layout lets the whole pipeline run in CI.
+4. **Simple:** few layers, plain functions, frozen dataclasses. One model interface for PSNet and the baselines.
+5. **Fast enough:** the pixel cache is memory-mapped and pre-processing runs on the GPU. One P1 run should finish in under an hour on the laptop GPU.
+
+## 2. Repository layout
+
+```
+.
+├── pyproject.toml                  package metadata, dependencies, ruff / mypy / pytest config
+├── README.md
+├── configs/
+│   ├── paths.yaml                  data_root, cache_dir, runs_dir (overridable by env vars)
+│   ├── audit.yaml                  E0
+│   ├── baseline_hsi.yaml           B1, B2, B3, RH on HSI mean spectra
+│   ├── baseline_micronir.yaml
+│   ├── psnet_hsi.yaml              E2 defaults (04 §11)
+│   ├── psnet_micronir.yaml
+│   └── ablations/                  E4 variants, each a small override of psnet_hsi.yaml
+├── src/data_in_beef/
+│   ├── __init__.py                 version, public re-exports
+│   ├── __main__.py                 `python -m data_in_beef` → cli.main()
+│   ├── cli.py                      argparse sub-commands (§9)
+│   ├── config.py                   frozen dataclasses + strict YAML loader
+│   ├── errors.py                   exception hierarchy
+│   ├── domain.py                   Protein, Compliance, Patty, code parsing, decision rules
+│   ├── data/
+│   │   ├── catalog.py              build / load / hash the 240-row patty catalogue
+│   │   ├── hsi_files.py            readers for .mat cubes, masks, unfolded, mean spectra, references
+│   │   ├── micronir_files.py       reader for All_data.csv
+│   │   ├── cache.py                build / verify / open the pixel and scan caches
+│   │   └── sources.py              InstanceSource protocol + HsiPixelSource, HsiMeanSource, MicroNirSource
+│   ├── spectra/
+│   │   ├── preprocess.py           SNV, MSC, Savitzky–Golay, band selection (NumPy, reference implementation)
+│   │   ├── preprocess_torch.py     the same operations as batched torch ops for the GPU
+│   │   ├── transformers.py         scikit-learn-compatible wrappers (for baseline pipelines)
+│   │   └── augment.py              training augmentations (04 §6)
+│   ├── splits.py                   P1 / P2 / P3 fold generation, validation, JSON I/O
+│   ├── models/
+│   │   ├── base.py                 PattyModel protocol, PattyPredictions
+│   │   ├── psnet_net.py            the torch nn.Module (04 §4)
+│   │   ├── psnet.py                PsnetModel: PattyModel adapter (fit / predict / save / load)
+│   │   └── baselines.py            PlsDa, PcaLda, PlsrLevel, ReferenceHierarchy
+│   ├── training/
+│   │   ├── sampling.py             per-epoch pixel sampler (k per patty), torch Dataset
+│   │   ├── losses.py               multi-task loss with level mask (04 §5)
+│   │   └── trainer.py              loop, early stopping, AMP, checkpointing, training log
+│   ├── inference.py                pixel inference + patty aggregation + decisions (04 §7)
+│   ├── evaluation/
+│   │   ├── metrics.py              T0–T3 metrics (05 §5), pure NumPy / pandas
+│   │   ├── statistics.py           cluster bootstrap, corrected t-test, McNemar, Holm, Wilson
+│   │   └── reporting.py            tables (Markdown / CSV) and standard figures
+│   ├── interpretation/
+│   │   ├── band_importance.py      occlusion importance (04 §9)
+│   │   └── maps.py                 chemical maps (04 §8)
+│   ├── experiments/
+│   │   ├── audit.py                E0
+│   │   ├── evaluate.py             runs any PattyModel over any protocol → run directory
+│   │   ├── final.py                final all-patty model
+│   │   └── compare.py              hypothesis tests H1–H4 across runs
+│   └── utils/
+│       ├── seeding.py              seed_everything, derived fold seeds
+│       ├── logging_setup.py        stdlib logging configuration
+│       └── runs.py                 run directory creation, environment capture, DONE marker
+├── tests/
+│   ├── conftest.py                 synthetic mini-dataset fixture (§11)
+│   ├── unit/                       one test module per source module
+│   └── integration/                end-to-end on the synthetic dataset; real-data checks (marker)
+├── notebooks/                      exploration only (07 §10)
+├── documentation/
+├── data/                           generated caches, git-ignored
+└── runs/                           experiment outputs, git-ignored
+```
+
+## 3. Module responsibilities
+
+| Package | Owns | Must not |
+|---|---|---|
+| `domain` | Names, enums, code parsing, the compliance rule, constants (`N_PATTIES = 240`, `LEVEL_THRESHOLD = 3.5`, class order) | import anything from the project; do I/O |
+| `data` | All reading of dataset files; catalogue; caches; `InstanceSource` implementations | know about models, folds or metrics |
+| `spectra` | Pure spectral transforms and augmentations (NumPy and torch twins) | do I/O; hold fitted state outside transformer objects |
+| `splits` | Fold generation and validation | read spectra |
+| `models` | Learnable models behind one `PattyModel` interface | choose folds; read config files |
+| `training` | PSNet optimisation loop | compute evaluation metrics on test patties |
+| `inference` | Turning instance outputs into patty decisions | train |
+| `evaluation` | Metrics and statistics on prediction tables | import torch; touch raw data |
+| `interpretation` | Band importance, maps | train |
+| `experiments` | Orchestration: wiring config → data → folds → models → run directory | contain modelling logic |
+| `cli` | Argument parsing, calling `experiments` | contain logic beyond dispatch |
+
+## 4. Dependency rules
+
+```mermaid
+graph TD
+  cli --> experiments
+  experiments --> config
+  experiments --> data
+  experiments --> splits
+  experiments --> models
+  experiments --> training
+  experiments --> inference
+  experiments --> evaluation
+  experiments --> interpretation
+  experiments --> utils
+  interpretation --> inference
+  interpretation --> data
+  training --> models
+  training --> spectra
+  training --> data
+  inference --> models
+  inference --> spectra
+  models --> spectra
+  models --> domain
+  data --> domain
+  splits --> domain
+  evaluation --> domain
+```
+
+- Arrows point from importer to imported. Cycles are forbidden. A test (`tests/unit/test_architecture.py`) parses the imports and fails on any edge not in this graph.
+- Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
+- Only `data`, `utils.runs`, `evaluation.reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system.
+- `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference` and `interpretation`.
+
+## 5. Core types and interfaces
+
+```python
+# domain.py
+class Protein(IntEnum):
+    """Model class index. The dataset file code is `value + 1`."""
+    CONTROL = 0   # "C"
+    PEA = 1       # "PP"
+    SOY = 2       # "SP"
+    CHICKPEA = 3  # "CP"
+
+    @property
+    def label(self) -> str: ...
+    @classmethod
+    def from_file_code(cls, digit: int) -> Protein: ...
+
+class Compliance(StrEnum):
+    CONTROL = "C"
+    COMPLIANT = "<=3%"
+    NON_COMPLIANT = ">3%"
+
+@dataclass(frozen=True, slots=True)
+class Patty:
+    code: str          # "20304"
+    protein: Protein
+    level: int         # % w/w, 0..6
+    replicate: int     # 1..10, controls 1..60
+    day: str           # HSI acquisition-day folder, e.g. "250124"
+
+    @property
+    def cell(self) -> str: ...                  # "PP-3", "C-0"
+    @property
+    def compliance(self) -> Compliance: ...
+
+def parse_code(code: str) -> tuple[Protein, int, int]: ...      # (protein, level, replicate)
+def decide_compliance(protein: Protein, level: float,
+                      threshold: float = LEVEL_THRESHOLD) -> Compliance: ...
+```
+
+```python
+# data/sources.py
+class InstanceSource(Protocol):
+    """Spectra ('instances') of each patty for one instrument and representation."""
+    name: str                                   # "hsi_pixels" | "hsi_mean" | "micronir_scans" | "micronir_mean"
+    wavelengths_nm: NDArray[np.float64]         # (n_bands,)
+
+    def instances(self, code: str) -> NDArray[np.float32]: ...        # (n_instances, n_bands)
+    def coords(self, code: str) -> NDArray[np.int16] | None: ...      # (n_instances, 2) row/col; HSI pixels only
+```
+
+```python
+# splits.py
+@dataclass(frozen=True, slots=True)
+class Fold:
+    protocol: Literal["p1", "p2", "p3"]
+    repeat: int
+    fold: int
+    train: tuple[str, ...]    # patty codes
+    val: tuple[str, ...]      # inner validation (may be empty)
+    test: tuple[str, ...]
+
+def make_folds(catalog: Catalog, protocol: str, cfg: EvaluationConfig) -> list[Fold]: ...
+def validate_folds(folds: Sequence[Fold], catalog: Catalog) -> None: ...   # raises LeakageError
+```
+
+```python
+# models/base.py
+@dataclass(frozen=True)
+class PattyPredictions:
+    codes: tuple[str, ...]
+    type_proba: NDArray[np.float64]        # (n, 4), order of Protein
+    level_by_protein: NDArray[np.float64]  # (n, 3), order PP, SP, CP; % w/w
+    n_instances: NDArray[np.int32]         # (n,)
+
+    def decisions(self) -> pd.DataFrame: ...   # pred_type, pred_level, pred_compliance (04 §7)
+
+class PattyModel(Protocol):
+    def fit(self, fold: Fold, source: InstanceSource, catalog: Catalog, seed: int) -> FitReport: ...
+    def predict(self, codes: Sequence[str], source: InstanceSource) -> PattyPredictions: ...
+    def instance_outputs(self, code: str, source: InstanceSource) -> InstanceOutputs | None: ...  # for maps
+    def save(self, path: Path) -> None: ...
+    @classmethod
+    def load(cls, path: Path) -> Self: ...
+```
+
+- **One interface for every model:** `experiments.evaluate.run(model_factory, source, catalog, folds, run_dir)` is the **only** evaluation loop, used for PSNet and every baseline alike. That guarantees identical splits and metrics.
+- **Baselines** implement `fit` on the training patties' mean spectra (or scans). They return `level_by_protein` from B3 or the reference hierarchy.
+
+## 6. Configuration
+
+- **Format:** YAML files are loaded into frozen dataclasses by `config.load(path)`.
+- **Strictness:** unknown keys and wrong types raise `ConfigError`. Silent defaults for misspelled keys are forbidden.
+- **Overrides:** environment variables take precedence over `paths.yaml`:
+  - `DIB_DATA_ROOT` sets `paths.data_root`;
+  - `DIB_CACHE_DIR` sets `paths.cache_dir`;
+  - `DIB_RUNS_DIR` sets `paths.runs_dir`.
+- **Snapshot:** the resolved config is written to every run directory.
+
+```yaml
+# configs/psnet_hsi.yaml
+name: psnet-hsi
+source:
+  kind: hsi_pixels
+  band_start: 32          # wvrec: drop the first 32 low-SNR bands
+  band_stop: 256
+preprocess:
+  channels: [snv, sg1]
+  sg_window: 15
+  sg_polyorder: 2
+model:
+  kind: psnet
+  widths: [32, 32, 64, 128, 128]
+  se_reduction: 8
+  dropout: 0.3
+  embedding: 64
+training:
+  pixels_per_patty: 256
+  batch_size: 512
+  lr: 2.0e-3
+  weight_decay: 1.0e-4
+  warmup_epochs: 2
+  max_epochs: 60
+  patience: 10
+  label_smoothing: 0.05
+  level_loss_weight: 0.5
+  huber_delta: 1.0
+  standardisation_max_pixels: 200000
+  augment:
+    binning: {p: 0.5, sizes: [2, 4]}
+    tilt: {p: 0.5, max_slope: 0.05}
+    shift: {p: 0.3, max_bands: 1.0}
+    noise: {p: 1.0, sigma: 0.002}
+evaluation:
+  protocols: [p1, p2]
+  p1: {n_splits: 5, n_repeats: 5}
+  p2: {test_fraction: 0.3, n_seeds: 10}
+  inner_val: {per_protein_cell: 1, controls: 6}
+  base_seed: 0
+  save_instance_outputs: true
+device: auto              # auto | cuda | cpu
+```
+
+## 7. Run directory and output files
+
+Each invocation of `evaluate`, `audit` or `train-final` creates one immutable directory:
+
+```
+runs/20261201-143012_psnet-hsi_p1/
+├── config.yaml               resolved configuration
+├── environment.json          python / OS / package versions, GPU, git commit + dirty flag,
+│                             catalogue hash, cache manifest hash, command line
+├── splits.json               list of Fold objects
+├── predictions.csv           one row per (protocol, repeat, fold, patty)
+├── fold_metrics.csv          one row per fold: all scalar metrics (input to the corrected t-test)
+├── metrics.json              per protocol: mean, sd, 95 % CI of every metric
+├── training_log.csv          PSNet: repeat, fold, epoch, train_loss, val_loss, lr, seconds
+├── instance_outputs/         optional: r{repeat}_{code}.npz → type_proba (n,4) f16, level (n,3) f16
+├── models/                   r{repeat}_f{fold}.pt: weights + standardisation stats + config hash
+├── figures/
+├── run.log
+└── DONE                      written last; `report` ignores directories without it
+```
+
+`predictions.csv` has these columns:
+
+```
+protocol, repeat, fold, code, cell, day, true_type, true_level, true_compliance,
+pred_type, p_C, p_PP, p_SP, p_CP, lvl_PP, lvl_SP, lvl_CP, pred_level, pred_compliance, n_instances
+```
+
+## 8. Data flow
+
+```mermaid
+flowchart LR
+  A[Datasets/Burger-Dataset] -->|catalog| B[catalog.csv]
+  A -->|cache| C[pixel + scan caches]
+  B -->|make_folds| D[splits.json]
+  C --> E[InstanceSource]
+  D --> F[experiments.evaluate]
+  E --> F
+  F -->|fit / predict per fold| G[PattyModel]
+  G --> H[predictions.csv]
+  H --> I[evaluation.metrics]
+  I --> J[metrics.json, fold_metrics.csv]
+  J --> K[experiments.compare / report]
+  G -->|instance outputs| L[interpretation.maps]
+```
+
+## 9. Command-line interface
+
+`python -m data_in_beef <command> [options]`. Every command logs to stderr, writes outputs to a run directory or the cache, and exits non-zero on failure.
+
+| Command | Does | Key options |
+|---|---|---|
+| `catalog` | Builds `data/interim/catalog.csv` and validates counts (240; 10 per protein cell; 60 C; the day table of [02 §7](02-dataset.md#7-acquisition-days-and-the-day-confound)) | `--data-root` |
+| `cache` | Builds the HSI pixel cache and the microNIR scan cache, with a manifest | `--force` |
+| `splits` | Writes the folds of a protocol for inspection | `--protocol {p1,p2,p3}` |
+| `audit` | E0 confound audit | `--config configs/audit.yaml` |
+| `evaluate` | Runs a model config over a protocol | `--config`, `--protocol`, `--repeats`, `--device` |
+| `train-final` | Trains the final all-patty model | `--config` |
+| `predict` | Predicts patties with a saved model | `--model`, `--codes …` or `--all` |
+| `importance` | Band importance for a run | `--run` |
+| `maps` | Chemical maps from a run's instance outputs | `--run`, `--codes` |
+| `report` | Tables, figures and H1–H4 tests across runs | `RUN …`, `--out` |
+
+## 10. Caches
+
+The caches are built once by `cache` and read through memory maps:
+
+```
+data/interim/
+├── catalog.csv                 240 rows: code, protein, level, replicate, cell, day, n_pixels, file paths
+├── hsi_pixels_f32.npy          (559855, 256) float32, ~573 MB, rows grouped by patty in catalogue order
+├── hsi_pixel_index.csv         code, start, stop (row range into hsi_pixels_f32.npy)
+├── hsi_pixel_coords_i16.npy    (559855, 2) int16, (row, col) from np.argwhere(mask)
+├── hsi_means_f32.npy           (240, 256) float32 from All_mean.mat/hsAll, catalogue order
+├── micronir_f32.npy            (1200, 125) float32 absorbance
+├── micronir_index.csv          code, scan, timestamp, temperature
+└── manifest.json               builder version, source file sizes and mtimes, SHA-256 of every output
+```
+
+- **Pixel source:** pixels come from `unfolded/*-2D.mat`, the files with the authors' dead-pixel and spike repairs.
+- **Coordinate check:** coordinates come from the mask. `cache` checks that the row count equals the mask sum for every patty.
+- **Bands stored:** all 256 bands are kept, and band selection is a source parameter. Decision record: [ADR-0005](adr/0005-pixel-cache-format.md).
+- **Integrity on open:** `open_cache()` verifies the manifest, its version, the array shapes and the catalogue hash. A mismatch raises `CacheIntegrityError` with the fix: run `cache --force`.
+
+## 11. Synthetic test dataset
+
+`tests/conftest.py` builds a miniature dataset in `tmp_path` with the **real layout and file formats**:
+
+- **Patties:** 2 per cell (38 in total).
+- **Spectra:** small cubes (e.g. 12 × 16 × 256) with masks; unfolded and mean files consistent with them; a matching `All_mean.mat`; an `All_data.csv` with BOM, decimal commas and trailing empty rows; day folders.
+- **Signal:** each class gets a known, separable spectral bump, so tests can assert that the models learn it.
+
+All integration tests and CI run on this fixture. Tests against the real dataset carry the `realdata` marker and run only when `DIB_DATA_ROOT` is set.
+
+## 12. Performance budget
+
+| Item | Budget |
+|---|---|
+| `catalog` | < 10 s |
+| `cache` (reading 240 unfolded files) | < 5 min, run once |
+| HSI pixel cache in RAM | ~0.6 GB (memory-mapped) |
+| PSNet per fold | < 2 min on the RTX 5070 laptop GPU |
+| P1 (25 folds) | < 1 h |
+| Baselines, P1 | < 5 min on CPU |
+
+Pre-processing during training runs on the GPU, using `spectra.preprocess_torch`. The SG filter is a `conv1d` with `scipy.signal.savgol_coeffs` weights. A unit test checks the NumPy and torch implementations against each other (`atol = 1e-5`).
+
+## 13. Extension points
+
+- **New model:** implement `PattyModel`, add a `model.kind` in `config.py`, and add a factory entry. No change to the evaluation is needed.
+- **New input representation:** implement `InstanceSource`.
+- **New protocol:** add a generator to `splits.py`, together with its invariants and tests.
+- **Calibration transfer (future work):** a source pair plus a new protocol that trains on one instrument and tests on the other. The patty codes are shared, so the splits carry over.
