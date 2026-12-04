@@ -1,0 +1,9 @@
+# E0 protocol fixed before the completed audit (ADR-0008).
+probe_days: ["250131_01", "250205"]
+n_splits: 5
+n_repeats: 5
+n_permutations: 1000
+n_components: 2
+sg_window: 15
+pca_cells: [C-0, SP-4, CP-1]
+base_seed: 0

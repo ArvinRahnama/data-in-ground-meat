@@ -42,14 +42,16 @@ class SyntheticPatty:
     day: str
 
 
-def synthetic_patties() -> list[SyntheticPatty]:
+def synthetic_patties(
+    replicates: int = SYN_REPLICATES, control_replicates: int | None = None
+) -> list[SyntheticPatty]:
     patties = []
-    for rep in range(1, SYN_REPLICATES + 1):
+    for rep in range(1, (control_replicates or replicates) + 1):
         day = SYN_DAYS[Protein.CONTROL][(rep - 1) % 2]
         patties.append(SyntheticPatty(f"101{rep:02d}", Protein.CONTROL, 0, rep, day))
     for protein in LEVEL_PROTEINS:
         for level in LEVELS:
-            for rep in range(1, SYN_REPLICATES + 1):
+            for rep in range(1, replicates + 1):
                 day = SYN_DAYS[protein][(rep - 1) % 2]
                 code = f"{protein.file_code}{level:02d}{rep:02d}"
                 patties.append(SyntheticPatty(code, protein, level, rep, day))
@@ -65,7 +67,12 @@ def _comma(value: float, digits: int = 6) -> str:
     return f"{value:.{digits}f}".rstrip("0").rstrip(".").replace(".", ",")
 
 
-def make_synthetic_dataset(root: Path, seed: int = 0) -> Path:
+def make_synthetic_dataset(
+    root: Path,
+    seed: int = 0,
+    replicates: int = SYN_REPLICATES,
+    control_replicates: int | None = None,
+) -> Path:
     """Write the synthetic dataset under ``root`` and return ``root``."""
     rng = np.random.default_rng(seed)
     hsi = root / "HSI"
@@ -82,7 +89,7 @@ def make_synthetic_dataset(root: Path, seed: int = 0) -> Path:
 
     wavelengths = np.linspace(900.0, 1700.0, N_BANDS)
     base = 0.35 + 0.08 * np.sin(np.linspace(0.0, 3.0 * np.pi, N_BANDS))
-    patties = synthetic_patties()
+    patties = synthetic_patties(replicates, control_replicates)
     means = []
     for patty in patties:
         mask = np.zeros((SYN_ROWS, SYN_COLS), dtype=bool)

@@ -86,6 +86,12 @@ Milestones are built in order. Each milestone is merged to `master` only when it
 
 ## M4 — E0 confound audit
 
+**Status: completed 2026-12-04.** Run `runs/20261204-140257_audit_e0/` contains
+`DONE`, `audit_report.md`, all probe predictions and permutations, reference
+drift tables, and three figures. The audit result is recorded in [02 §7](02-dataset.md#7-acquisition-days-and-the-day-confound).
+The P3 reporting trigger is met. Validation: Ruff formatting/lint, strict mypy,
+and 171 passing default tests (92% overall coverage).
+
 **Tasks:**
 
 - `experiments/audit.py`:
@@ -101,6 +107,14 @@ Milestones are built in order. Each milestone is merged to `master` only when it
 - The decision rule of [05 §9](05-evaluation-protocol.md#9-pre-registered-hypotheses-and-decision-rules) on reporting P3 alongside P1/P2 is applied from here on.
 
 ## M5 — E1 baselines and E7 permutation control
+
+**Status: completed 2026-12-04.** B1+B3, B2+B3 and RH+B3 each have completed
+P1 (25 folds), P2 (10 seeds) and P3 (8 days) runs. The seed-0 B1 permutation
+control completed P1 repeat 0. Both gates passed; see
+[Evaluation §13](05-evaluation-protocol.md#13-m5-baseline-results).
+The machine-generated review and ten-run manifest are in
+`runs/20261204-200345_baseline-review_m5/`. Validation: Ruff formatting/lint,
+strict mypy, and 179 passing default tests (92% overall coverage). M6 is next.
 
 **Tasks:**
 

@@ -24,6 +24,8 @@ __all__ = [
     "ENV_DATA_ROOT",
     "ENV_RUNS_DIR",
     "PROTOCOLS",
+    "AuditConfig",
+    "BaselineConfig",
     "Channel",
     "EvaluationConfig",
     "InnerValConfig",
@@ -291,3 +293,56 @@ class SourceConfig:
     kind: SourceKindName = "hsi_pixels"
     band_start: int = 32
     band_stop: int = 256
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class AuditConfig:
+    """Fixed E0 day-probe settings; reduced counts are intended for synthetic tests only."""
+
+    probe_days: tuple[str, str] = ("250131_01", "250205")
+    n_splits: int = 5
+    n_repeats: int = 5
+    n_permutations: int = 1000
+    n_components: int = 2
+    sg_window: int = 15
+    pca_cells: tuple[str, ...] = ("C-0", "SP-4", "CP-1")
+    base_seed: int = 0
+
+    def __post_init__(self) -> None:
+        """Reject invalid experiment settings before creating any run outputs."""
+        if self.n_splits < 2:  # noqa: PLR2004 - CV needs at least two folds
+            raise ConfigError("audit.n_splits must be at least 2")
+        for name in ("n_repeats", "n_permutations", "n_components"):
+            if getattr(self, name) < 1:
+                raise ConfigError(f"audit.{name} must be positive")
+        if self.base_seed < 0:
+            raise ConfigError("audit.base_seed must be non-negative")
+        if self.sg_window < 3 or self.sg_window % 2 == 0:  # noqa: PLR2004 - quadratic SG
+            raise ConfigError("audit.sg_window must be odd and at least 3")
+        if self.probe_days[0] == self.probe_days[1] or not all(self.probe_days):
+            raise ConfigError("audit.probe_days must contain two distinct non-empty days")
+        if not self.pca_cells or len(set(self.pca_cells)) != len(self.pca_cells):
+            raise ConfigError("audit.pca_cells must be non-empty and unique")
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class BaselineConfig:
+    """E1 baseline suite; B3 level regressors accompany each type classifier."""
+
+    models: tuple[Literal["b1", "b2", "rh"], ...] = ("b1", "b2", "rh")
+    max_components: int = 20
+    inner_splits: int = 5
+    sg_window: int = 15
+    n_boot: int = 2000
+    evaluation: EvaluationConfig = dataclasses.field(default_factory=EvaluationConfig)
+
+    def __post_init__(self) -> None:
+        """Validate settings before starting an evaluation."""
+        if not self.models or len(set(self.models)) != len(self.models):
+            raise ConfigError("baseline models must be non-empty and unique")
+        if self.max_components < 1 or self.inner_splits < 2:  # noqa: PLR2004
+            raise ConfigError("need positive max_components and at least two inner splits")
+        if self.sg_window < 3 or self.sg_window % 2 == 0:  # noqa: PLR2004
+            raise ConfigError("sg_window must be odd and at least 3")
+        if self.n_boot < 0:
+            raise ConfigError("n_boot must be non-negative")

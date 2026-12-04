@@ -1,0 +1,176 @@
+"""Fold-fitted chemometric pipelines and component selection for B1–B3 and RH."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.special import softmax
+from sklearn.cross_decomposition import PLSRegression
+from sklearn.decomposition import PCA
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.dummy import DummyClassifier
+from sklearn.metrics import balanced_accuracy_score
+from sklearn.model_selection import KFold, StratifiedKFold
+from sklearn.pipeline import Pipeline
+
+from data_in_beef.config import BaselineConfig
+from data_in_beef.errors import DatasetLayoutError
+from data_in_beef.spectra.transformers import make_steps
+
+__all__ = ["SelectedPipeline", "select_pipeline"]
+
+Task = Literal["b1", "b2", "level", "binary"]
+
+
+def _pipeline(task: Task, components: int, window: int) -> Pipeline:
+    steps = make_steps(("sg2", "snv", "mc") if task == "b1" else ("sg1", "mc"), window)
+    if task == "b2":
+        steps.extend(
+            [
+                ("pca", PCA(n_components=components, svd_solver="full")),
+                ("lda", LinearDiscriminantAnalysis()),
+            ]
+        )
+    else:
+        steps.append(("pls", PLSRegression(n_components=components, scale=False)))
+    return Pipeline(steps)
+
+
+def _target(target: NDArray[np.float64], task: Task) -> NDArray[np.float64]:
+    if task in ("b1", "binary"):
+        classes = 4 if task == "b1" else 2
+        return np.asarray(np.eye(classes)[target.astype(int)], dtype=np.float64)
+    return target
+
+
+@dataclass(frozen=True)
+class SelectedPipeline:
+    """A fitted pipeline plus its component-selection audit trail."""
+
+    pipeline: Any
+    task: Task
+    details: dict[str, Any]
+
+    def predict(self, spectra: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Return level estimates (n,) or class probabilities (n, classes).
+
+        ``spectra`` is a float64 matrix of mean reflectance, shape (n, bands).
+        """
+        if self.task == "level":
+            return np.asarray(self.pipeline.predict(spectra), dtype=np.float64).reshape(-1)
+        if self.task == "b2" or isinstance(self.pipeline, DummyClassifier):
+            values = np.asarray(self.pipeline.predict_proba(spectra), dtype=np.float64)
+            count = 4 if self.task == "b2" else 2
+            aligned = np.zeros((len(spectra), count), dtype=np.float64)
+            aligned[:, np.asarray(self.pipeline.classes_, dtype=int)] = values
+            return aligned
+        return np.asarray(softmax(self.pipeline.predict(spectra), axis=1), dtype=np.float64)
+
+
+def _inner_folds(
+    cells: tuple[str, ...], target: NDArray[np.float64], splits: int, seed: int
+) -> tuple[list[tuple[NDArray[np.int64], NDArray[np.int64]]], str]:
+    n_splits = min(splits, len(target))
+    if n_splits < 2:  # noqa: PLR2004 - CV requires two observations
+        raise DatasetLayoutError("component selection requires at least two training patties")
+    if min(Counter(cells).values()) >= n_splits:
+        strata, strategy = np.asarray(cells), "cell"
+    elif min(Counter(target).values()) >= n_splits:
+        strata, strategy = target, "target"
+    else:
+        splitter = KFold(n_splits, shuffle=True, random_state=seed)
+        return list(splitter.split(target)), "kfold_sparse"
+    splitter = StratifiedKFold(n_splits, shuffle=True, random_state=seed)
+    return list(splitter.split(target, strata)), strategy
+
+
+def _cv_score(  # noqa: PLR0913, PLR0917 - explicit data and model configuration
+    spectra: NDArray[np.float64],
+    target: NDArray[np.float64],
+    task: Task,
+    folds: list[tuple[NDArray[np.int64], NDArray[np.int64]]],
+    components: int,
+    window: int,
+) -> float:
+    predictions = np.empty(len(target), dtype=np.float64)
+    for train, test in folds:
+        if task == "binary" and np.unique(target[train]).size == 1:
+            predictions[test] = target[train][0]
+            continue
+        model = _pipeline(task, components, window)
+        model.fit(spectra[train], _target(target[train], task))
+        raw = np.asarray(model.predict(spectra[test]))
+        predictions[test] = raw.argmax(axis=1) if task in ("b1", "binary") else raw.reshape(-1)
+    if task == "level":
+        return -float(np.sqrt(np.mean((predictions - target) ** 2)))
+    return float(balanced_accuracy_score(target, predictions))
+
+
+def select_pipeline(  # noqa: PLR0913, PLR0917 - explicit data, provenance and configuration
+    spectra: NDArray[np.float64],
+    target: NDArray[np.float64],
+    metadata: tuple[tuple[str, ...], tuple[str, ...]],
+    task: Task,
+    config: BaselineConfig,
+    seed: int,
+) -> SelectedPipeline:
+    """Select components using only the supplied training patties and refit on them.
+
+    Parameters
+    ----------
+    spectra : (n_patties, n_bands) float64
+        Mean reflectance spectra, before fitted preprocessing.
+    target : (n_patties,) float64
+        Type index, binary compliance index or level in percent.
+    metadata : tuple
+        Aligned patty codes and cell labels, for stratification and provenance.
+    task : {"b1", "b2", "level", "binary"}
+        Fixed preprocessing/model and selection objective.
+    config : BaselineConfig
+        Maximum components, inner folds and SG window.
+    seed : int
+        Explicit inner-fold seed.
+    """
+    codes, cells = metadata
+    if spectra.ndim != 2 or spectra.shape[0] != len(target) or len(codes) != len(target):  # noqa: PLR2004
+        raise DatasetLayoutError("baseline spectra, targets and patty codes must align")
+    if not np.isfinite(spectra).all() or not np.isfinite(target).all():
+        raise DatasetLayoutError("baseline spectra and targets must be finite")
+    if task == "binary" and np.unique(target).size == 1:
+        constant = DummyClassifier(strategy="most_frequent").fit(spectra, target)
+        return SelectedPipeline(
+            constant, task, {"components": 0, "strategy": "constant", "training_codes": codes}
+        )
+    folds, strategy = _inner_folds(cells, target, config.inner_splits, seed)
+    ranks = []
+    for train, _ in folds:
+        transforms = Pipeline(
+            _pipeline(task, 1, config.sg_window).steps[: -1 if task != "b2" else -2]
+        )
+        transformed = transforms.fit_transform(spectra[train])
+        ranks.append(int(np.linalg.matrix_rank(transformed)))
+    maximum = min(config.max_components, *ranks)
+    if maximum < 1:
+        raise DatasetLayoutError("training spectra have no variation after preprocessing")
+    scores = [
+        _cv_score(spectra, target, task, folds, k, config.sg_window) for k in range(1, maximum + 1)
+    ]
+    best = int(np.argmax(scores)) + 1
+    model = _pipeline(task, best, config.sg_window)
+    model.fit(spectra, _target(target, task))
+    details = {
+        "components": best,
+        "strategy": strategy,
+        "training_codes": codes,
+        "objective": "negative_rmse" if task == "level" else "balanced_accuracy",
+        "candidate_scores": scores,
+        "inner_folds": [
+            {"train": [codes[i] for i in train], "test": [codes[i] for i in test]}
+            for train, test in folds
+        ],
+    }
+    return SelectedPipeline(model, task, details)

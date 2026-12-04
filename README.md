@@ -2,7 +2,7 @@
 
 This project detects and classifies plant proteins (pea, soybean, chickpea) added to beef patties, using near-infrared (NIR) hyperspectral images.
 
-> **Status:** design phase. The documentation in [`documentation/`](documentation/README.md) is complete and is the specification for the code. The code itself is not implemented yet. See the [implementation plan](documentation/08-implementation-plan.md).
+> **Status:** M0–M5 implemented, including the confound audit, chemometric baselines under P1/P2/P3, and the B1 permutation control. Both M5 gates passed. `evaluate` runs the HSI baseline suite; PSNet training (M6) and the general `report` command remain planned. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
 
 ## What the system will do
 
@@ -37,28 +37,51 @@ PSNet is compared against a faithful reproduction of the reference chemometric m
 .
 ├── README.md               this file
 ├── documentation/          specification: dataset, method, evaluation, architecture, standards, plan, ADRs
-├── configs/                experiment configuration (YAML)            [planned]
-├── src/data_in_beef/       Python package                              [planned]
-├── tests/                  unit and integration tests                  [planned]
+├── configs/                paths and audit configuration (YAML)
+├── src/data_in_beef/        Python package
+├── tests/                  unit and integration tests
 ├── notebooks/              exploration only, never the source of results [planned]
 ├── Datasets/               raw dataset (git-ignored, see below)
 ├── Docs/                   reference papers (PDFs git-ignored)
-├── data/                   generated caches (git-ignored)              [planned]
-└── runs/                   experiment outputs (git-ignored)            [planned]
+├── data/                   generated caches (git-ignored)
+└── runs/                   experiment outputs (git-ignored)
 ```
 
 ## Data
 
 The data is **not** part of this repository. Download the *Burger_Dataset* from Zenodo ([doi:10.5281/zenodo.21639596](https://doi.org/10.5281/zenodo.21639596)) and extract it to `Datasets/Burger-Dataset/`, or set the environment variable `DIB_DATA_ROOT` to its location. The dataset is described in [02 — Dataset](documentation/02-dataset.md).
 
-## Planned quick start
+## Quick start
 
 ```bash
 python -m pip install -e ".[dev]"
 python -m data_in_beef catalog                    # index the 240 patties
 python -m data_in_beef cache                      # build the pixel cache (~0.6 GB)
-python -m data_in_beef audit                      # E0: acquisition-day confound audit
+python -m data_in_beef audit --config configs/audit.yaml  # E0: confound audit
+```
+
+The audit writes its report, figures, prediction tables and saved randomisation
+to a new `runs/*_audit_e0/` directory. Its findings and the resulting P3 reporting
+requirement are recorded in [Dataset §7](documentation/02-dataset.md#7-acquisition-days-and-the-day-confound).
+
+Run the implemented baseline suite and control with:
+
+```bash
 python -m data_in_beef evaluate --config configs/baseline_hsi.yaml --protocol p1
+python -m data_in_beef evaluate --config configs/baseline_hsi.yaml --protocol p2
+python -m data_in_beef evaluate --config configs/baseline_hsi.yaml --protocol p3
+python -m data_in_beef evaluate --config configs/baseline_hsi.yaml --protocol p1 --permutation-control
+```
+
+These commands save models, predictions, component-selection provenance and
+bootstrap intervals in immutable run directories. The completed M5 review is
+`runs/20261204-200345_baseline-review_m5/baseline_report.md`; its manifest lists
+the ten input runs. [Evaluation §13](documentation/05-evaluation-protocol.md#13-m5-baseline-results)
+records the results and their day-confound limitation.
+
+The following commands are planned for later milestones:
+
+```bash
 python -m data_in_beef evaluate --config configs/psnet_hsi.yaml --protocol p1
 python -m data_in_beef report runs/<baseline-run> runs/<psnet-run>
 ```

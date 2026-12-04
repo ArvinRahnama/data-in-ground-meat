@@ -109,6 +109,14 @@ These reproduce the reference study's models in Python ([ADR-0004](adr/0004-pyth
 - **PLS-DA decision rule:** argmax of Ŷ, instead of PLS_Toolbox's probability-of-membership rule. The difference is noted in reports.
 - **microNIR baselines:** the same pipelines, run (a) on the patty-averaged spectrum, as in the paper, and (b) on each scan, with predictions averaged per patty.
 
+**M5 implementation:** `configs/baseline_hsi.yaml` runs B1+B3, B2+B3 and RH+B3
+on cached HSI means. `evaluate --protocol p1` (or `p2`, `p3`) loads shared saved
+folds. B3 supplies levels for every classifier; it has no standalone type head.
+Component-selection scores and patty memberships are saved in `fit_details/`.
+RH's binary compliance outputs are recorded separately from regressed levels.
+The sparse-cell CV rule, PLS score conversion and validation refit policy are
+fixed in [ADR-0009](adr/0009-baseline-selection-and-hierarchy.md).
+
 ## 7. Statistics
 
 **Point estimates and spread**
@@ -133,6 +141,12 @@ These reproduce the reference study's models in Python ([ADR-0004](adr/0004-pyth
 - Permute the patty labels across patties, keeping the splits, and rerun B1 and PSNet on P1 repeat 0.
 - Balanced accuracy must stay within chance (25 % ± 7 pp). Anything higher signals leakage and blocks all reporting.
 
+For B1, run `python -m data_in_beef evaluate --config configs/baseline_hsi.yaml
+--protocol p1 --permutation-control`. This preserves P1 repeat-0 patty membership
+and records the seed-0 donor-code mapping in `permuted_labels.json`. It uses
+paired permuted protein/level labels for both fitting and evaluation. E7 for
+PSNet remains part of M6.
+
 ## 8. Experiments
 
 | ID | Name | Models | Protocols | Main outputs |
@@ -149,6 +163,14 @@ These reproduce the reference study's models in Python ([ADR-0004](adr/0004-pyth
 | **E9** | Improvement ladder (conditional) | PSNet rungs R1–R4 | P1, P2, then confirmation repeats | Run only if a target of [§11](#11-targets-against-the-published-results) or H1 is missed ([§12](#12-improvement-ladder)) |
 
 **Order of execution:** E0 → E1 (gate) → E7 → E2 → E3 → E4 → E5 → E6 → E8 → E9 (only if triggered).
+
+**E0 implementation details:** [ADR-0008](adr/0008-fixed-confound-audit-probe.md)
+fixes the day probe at two PLS components before inspecting results. Accuracy
+and AUC are computed from pooled out-of-fold predictions per repeat. The
+permutation statistic is mean repeat accuracy, with the add-one p-value.
+Observed and permuted labels and stratified folds are saved before fitting and
+shared by RAW and B1. PCA is descriptive only. Run with
+`python -m data_in_beef audit --config configs/audit.yaml` after building the cache.
 
 ## 9. Pre-registered hypotheses and decision rules
 
@@ -257,3 +279,43 @@ The project goal is to **beat the reference study** (León-Ecay et al., *Food Co
    - The report states how many rungs were tried.
    - Because the patties are the same, this limits but cannot remove selection bias. The report says so.
 6. **Instrument fusion (E8) is not a rung.** It is always run and reported as its own experiment.
+
+## 13. M5 baseline results
+
+Completed 2026-12-04 with `configs/baseline_hsi.yaml` and the selection rules of
+ADR-0009. The generated review is
+`runs/20261204-200345_baseline-review_m5/baseline_report.md`; its `run_manifest.json`
+lists all nine E1 runs and the E7 control. Every run has a `DONE` marker.
+
+| Model | P1 T1 balanced accuracy (mean ± SD) | P2 T1 accuracy | P3 T1 balanced accuracy | P1 T2 RMSE (% w/w) | P1 T3 macro-F1 |
+|---|---:|---:|---:|---:|---:|
+| B1+B3 | 98.00% ± 0.54 pp | 98.06% | 40.42% | 0.597 | 0.9607 |
+| B2+B3 | 95.50% ± 0.54 pp | 96.81% | 41.25% | 0.596 | 0.9605 |
+| RH+B3 | 95.50% ± 0.54 pp | 96.81% | 41.25% | 0.596 | 0.9502 |
+
+P1 uses five repeats of five-fold CV, P2 averages ten seeds, and P3 pools all
+eight held-out days. Run `metrics.json` files contain 2,000-draw cluster-bootstrap
+intervals; `p3_per_day.csv` in the review contains per-day results. The B1 P2
+accuracy gate passes. B1's permuted-label balanced accuracy is **24.17%**,
+within the required 18–32% range, so E7 also passes. The large P1-to-P3 decline
+limits interpretation of the high random-split accuracies. P3 level and
+compliance scores partly involve extrapolation to levels absent from training.
+
+B3 regressors accompany every classifier; RH uses its binary nodes for compliance
+without changing B3 levels. B1 probabilities are uncalibrated softmax transforms
+of PLS scores, preserving the specified argmax decision. These differences from
+the original toolbox remain part of the baseline reproduction caveat.
+
+To regenerate the M5 review from the recorded runs (choose a new output directory):
+
+```python
+import json
+from pathlib import Path
+from data_in_beef.evaluation.baseline_reporting import write_baseline_review
+
+manifest = Path("runs/20261204-200345_baseline-review_m5/run_manifest.json")
+paths = [Path(p) for p in json.loads(manifest.read_text())]
+write_baseline_review(paths, Path("runs/m5-review-rebuilt"))
+```
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

@@ -14,6 +14,8 @@ An ADR records one significant decision: its context, the decision itself, its c
 | [0005](0005-pixel-cache-format.md) | Pixel cache: one memory-mapped float32 array with a CSV index | Accepted |
 | [0006](0006-late-fusion-of-instruments.md) | Late fusion of HSI and microNIR at the patty level | Accepted |
 | [0007](0007-pre-declared-improvement-ladder.md) | Pre-declared improvement ladder | Accepted |
+| [0008](0008-fixed-confound-audit-probe.md) | Fixed component count and saved randomisation for the E0 day probe | Accepted |
+| [0009](0009-baseline-selection-and-hierarchy.md) | Baseline selection, hierarchy outputs and permutation control | Accepted |
 
 ## Template
 

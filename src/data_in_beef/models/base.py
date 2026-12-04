@@ -48,12 +48,16 @@ class PattyPredictions:
         Protein-specific levels in order ``[PP, SP, CP]``, % w/w.
     n_instances : (n,) int32
         Number of instances aggregated per patty.
+    compliance_by_protein : (n, 3) bool, optional
+        RH binary node decisions (True means >3%), in PP/SP/CP order. Overrides
+        compliance decisions without changing the level regression outputs.
     """
 
     codes: tuple[str, ...]
     type_proba: NDArray[np.float64]
     level_by_protein: NDArray[np.float64]
     n_instances: NDArray[np.int32]
+    compliance_by_protein: NDArray[np.bool_] | None = None
 
     def __post_init__(self) -> None:
         """Check shapes and that the probabilities form distributions."""
@@ -66,6 +70,8 @@ class PattyPredictions:
             )
         if self.n_instances.shape != (n,):
             raise ValueError(f"n_instances must be ({n},), got {self.n_instances.shape}")
+        if self.compliance_by_protein is not None and self.compliance_by_protein.shape != (n, 3):
+            raise ValueError("compliance_by_protein must have shape (n, 3)")
         if n and (
             not np.allclose(self.type_proba.sum(axis=1), 1.0, atol=_PROBA_TOLERANCE)
             or self.type_proba.min() < -_PROBA_TOLERANCE
@@ -98,6 +104,13 @@ class PattyPredictions:
                 "n_instances": self.n_instances,
             }
         )
+        if self.compliance_by_protein is not None:
+            for j, protein in enumerate(LEVEL_PROTEINS):
+                table[f"illegal_{protein.label}"] = self.compliance_by_protein[:, j]
+            table["pred_compliance"] = [
+                "C" if index == 0 else ">3%" if self.compliance_by_protein[i, index - 1] else "<=3%"
+                for i, index in enumerate(predicted)
+            ]
         return table
 
     @classmethod
@@ -108,6 +121,13 @@ class PattyPredictions:
             type_proba=np.vstack([p.type_proba for p in parts]),
             level_by_protein=np.vstack([p.level_by_protein for p in parts]),
             n_instances=np.concatenate([p.n_instances for p in parts]).astype(np.int32),
+            compliance_by_protein=(
+                np.vstack(
+                    [p.compliance_by_protein for p in parts if p.compliance_by_protein is not None]
+                )
+                if all(p.compliance_by_protein is not None for p in parts)
+                else None
+            ),
         )
 
 

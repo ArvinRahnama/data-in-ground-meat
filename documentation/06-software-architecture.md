@@ -43,6 +43,8 @@
 │   ├── splits.py                   P1 / P2 / P3 fold generation, validation, JSON I/O
 │   ├── models/
 │   │   ├── base.py                 PattyModel protocol, PattyPredictions
+│   │   ├── day_probe.py            fixed E0 PLS probe, saved randomisation, descriptive PCA
+│   │   ├── chemometrics.py         inner-CV pipeline selection for B1/B2/B3/RH
 │   │   ├── psnet_net.py            the torch nn.Module (04 §4)
 │   │   ├── psnet.py                PsnetModel: PattyModel adapter (fit / predict / save / load)
 │   │   ├── psnet_mil.py            attention-pooling head for ladder rung R3 (04 §15)
@@ -55,13 +57,15 @@
 │   ├── evaluation/
 │   │   ├── metrics.py              T0–T3 metrics (05 §5), pure NumPy / pandas
 │   │   ├── statistics.py           cluster bootstrap, corrected t-test, McNemar, Holm, Wilson
-│   │   └── reporting.py            tables (Markdown / CSV) and standard figures
+│   │   ├── reporting.py            tables (Markdown / CSV) and standard figures
+│   │   └── audit_reporting.py      E0 reference drift, tables, figures and audit report
 │   ├── interpretation/
 │   │   ├── band_importance.py      occlusion importance (04 §9)
 │   │   └── maps.py                 chemical maps (04 §8)
 │   ├── experiments/
 │   │   ├── audit.py                E0
 │   │   ├── evaluate.py             runs any PattyModel over any protocol → run directory
+│   │   ├── baselines.py            E1 suite and E7 label permutation orchestration
 │   │   ├── final.py                final all-patty model
 │   │   ├── fuse.py                 late fusion / stacking of two completed runs (04 §14, R4)
 │   │   └── compare.py              hypothesis tests H1–H5 and targets G1–G8 across runs
@@ -133,7 +137,7 @@ graph TD
   - `utils` imports `errors` and the root;
   - `errors` imports nothing.
 - Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
-- Only `data`, `utils.runs`, `evaluation.reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system.
+- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
 - `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation` and `utils.seeding` (which seeds torch). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
 
 ## 5. Core types and interfaces
@@ -311,6 +315,26 @@ pred_type, p_C, p_PP, p_SP, p_CP, lvl_PP, lvl_SP, lvl_CP, pred_level, pred_compl
 ```
 
 `predictions_val.csv` has the same columns. It always holds predictions from a model fitted on the fold's `train` patties only. PSNet produces it naturally. Baselines, which select components on `train ∪ val`, produce it with one extra fit on `train`.
+
+E0 audit runs use `config.yaml`, `environment.json`, `run.log`, `splits.json` and
+`DONE`, but replace the T0–T3 prediction files with `probe_predictions.csv`,
+`probe_repeats.csv`, `probe_permutations.csv`, `probe_summary.csv`,
+`white_reference_curves.csv`, `white_reference_summary.csv`, `pca_scores.csv`,
+`pca_variance.csv`, `metrics.json`, `audit_report.md` and three figures.
+Their split file records observed and null day labels and test-fold assignments
+in a shared patty-code order. Environment metadata includes cache/catalogue and
+full white-profile content hashes. See ADR-0008 for the E0-specific protocol.
+
+M5 runs additionally write `config.yaml` and `fit_details/<fold-key>.json`, holding
+independent outer-training and validation-only component-selection provenance.
+Models are trusted local pickle payloads in the existing `models/*.pt` slots.
+RH predictions add `illegal_PP`, `illegal_SP`, `illegal_CP`: these binary node
+decisions determine compliance; the `lvl_*` columns remain B3 regression outputs.
+The optional `PattyPredictions.compliance_by_protein` field carries those decisions.
+E7 saves `permuted_labels.json`; its fold digest matches unpermuted repeat 0, while
+its catalogue digest describes permuted labels. The original catalogue digest is
+retained in environment metadata. `evaluation.baseline_reporting` writes the M5
+gate review from completed runs; the general M10 report remains planned.
 
 ## 8. Data flow
 

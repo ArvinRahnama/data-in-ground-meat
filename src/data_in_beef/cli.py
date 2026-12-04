@@ -16,7 +16,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from data_in_beef import __version__
-from data_in_beef.config import PathsConfig, load_paths
+from data_in_beef.config import (
+    AuditConfig,
+    BaselineConfig,
+    PathsConfig,
+    from_mapping,
+    load_paths,
+    read_yaml,
+)
 from data_in_beef.errors import DataInBeefError
 from data_in_beef.utils.logging_setup import LOG_LEVELS, configure_logging
 
@@ -138,6 +145,16 @@ def _handle_cache(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _handle_audit(args: argparse.Namespace) -> int:
+    """Run the E0 acquisition-day confound audit."""
+    from data_in_beef.experiments.audit import run_audit  # noqa: PLC0415 - keep --help fast
+
+    config = from_mapping(AuditConfig, read_yaml(args.config), where=str(args.config))
+    path = run_audit(_paths(args), config, log_level=args.log_level)
+    print(f"audit: {path / 'audit_report.md'}")
+    return EXIT_OK
+
+
 def _splits_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the options of ``splits``."""
     parser.add_argument(
@@ -149,6 +166,9 @@ def _evaluate_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the options of ``evaluate``."""
     _config_arguments(parser)
     parser.add_argument(
+        "--permutation-control", action="store_true", help="E7: permuted B1 on P1 repeat 0"
+    )
+    parser.add_argument(
         "--protocol", choices=PROTOCOLS, required=True, help="split protocol (05 section 4)"
     )
     parser.add_argument(
@@ -157,6 +177,26 @@ def _evaluate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--device", choices=DEVICES, default="auto", help="compute device (default: auto)"
     )
+
+
+def _handle_evaluate(args: argparse.Namespace) -> int:
+    """Run configured chemometric baselines on saved patty folds."""
+    from data_in_beef.experiments.baselines import run_baselines  # noqa: PLC0415
+
+    if args.device == "cuda":
+        raise DataInBeefError("chemometric baselines run on CPU; use --device cpu or auto")
+    config = from_mapping(BaselineConfig, read_yaml(args.config), where=str(args.config))
+    runs = run_baselines(
+        _paths(args),
+        config,
+        args.protocol,
+        repeats=args.repeats,
+        permutation_control=args.permutation_control,
+        log_level=args.log_level,
+    )
+    for run in runs:
+        print(f"evaluation: {run}")
+    return EXIT_OK
 
 
 def _predict_arguments(parser: argparse.ArgumentParser) -> None:
@@ -234,9 +274,10 @@ COMMANDS: tuple[Command, ...] = (
             _cache_arguments, _handle_cache),
     Command("splits", "write the folds of a protocol for inspection", "M2", _splits_arguments,
             _handle_splits),
-    Command("audit", "run the acquisition-day confound audit (E0)", "M4", _config_arguments),
+    Command("audit", "run the acquisition-day confound audit (E0)", "M4",
+            _config_arguments, _handle_audit),
     Command("evaluate", "evaluate a model configuration over a split protocol", "M3",
-            _evaluate_arguments),
+            _evaluate_arguments, _handle_evaluate),
     Command("train-final", "train the final model on all 240 patties", "M6", _config_arguments),
     Command("predict", "predict patties with a saved model", "M6", _predict_arguments),
     Command("importance", "compute band importance for a completed run", "M8", _run_arguments),

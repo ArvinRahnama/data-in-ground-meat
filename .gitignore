@@ -3,7 +3,7 @@
 Datasets/
 
 # generated data and experiment outputs
-data/
+/data/
 runs/
 
 # Python and tool caches

@@ -132,6 +132,25 @@ The microNIR timestamps show the same grouping by date *(verified)*:
 
 The decision is recorded in [ADR-0003](adr/0003-acquisition-day-confound.md).
 
+### Audit result (E0, 2026-12-04)
+
+The completed run `runs/20261204-140257_audit_e0/` used the fixed protocol in
+[ADR-0008](adr/0008-fixed-confound-audit-probe.md): 29 controls from `250131_01`
+and 29 from `250205`, two PLS components, 5 × 5 stratified CV, and 1,000 label
+permutations. RAW accuracy was **100.00%** (SD 0.00 percentage points), AUC
+**1.0000**; B1 accuracy was **96.55%** (SD 0.00 percentage points), AUC
+**0.9888 ± 0.0011**. Both accuracy permutation p-values were **1/1001 = 0.000999**.
+The reporting trigger is met: every P1/P2 headline number must appear alongside
+its P3 counterpart in the same table. These are acquisition-day predictions
+among controls, not protein-classification results. They do not identify the
+physical cause of the separation. White-reference relative RMS drift ranged
+from 0.398% to 3.867% across days; this measures raw reference variation, not
+residual normalisation error. The run contains the complete report, saved
+randomisation, prediction tables and PCA/white-reference/permutation figures.
+Reproduce with `python -m data_in_beef audit --config configs/audit.yaml`.
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
 ## 8. microNIR CSV
 
 `microNIR/All_data.csv` is semicolon-separated, uses decimal commas, and starts with a UTF-8 BOM. It has 1,200 data rows, followed by **5 empty rows that must be dropped** *(verified)*. One of those rows holds a single space in the `914,294` column. pandas therefore reads that column as text and skips the decimal-comma conversion, so the reader converts it after dropping the empty rows *(verified)*.

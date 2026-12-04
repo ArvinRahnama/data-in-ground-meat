@@ -124,6 +124,8 @@ def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyw
         model = model_factory()
         seed = derive_seed(base_seed, fold.repeat, fold.fold)
         report = model.fit(fold, source, catalog, seed)
+        if report.details:
+            run.write_json(f"fit_details/{fold.key}.json", report.details)
         predictions = model.predict(fold.test, source)
         if set(predictions.codes) != set(fold.test):
             raise RuntimeError(f"{fold.key}: the model did not predict exactly the test patties")
@@ -150,7 +152,11 @@ def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyw
                 "n_test": len(fold.test),
                 "fit_seconds": report.seconds,
                 "best_epoch": report.best_epoch,
-                **{f"detail_{k}": v for k, v in report.details.items()},
+                **{
+                    f"detail_{k}": v
+                    for k, v in report.details.items()
+                    if isinstance(v, str | int | float | bool)
+                },
                 **metrics,
             }
         )

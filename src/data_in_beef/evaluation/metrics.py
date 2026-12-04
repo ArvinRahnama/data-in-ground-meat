@@ -196,7 +196,11 @@ def comparability_metrics(table: pd.DataFrame) -> dict[str, float]:
     metrics: dict[str, float] = {}
     for label in PROTEIN_LABELS:
         subset = table[table["true_type"] == label]
-        decided_illegal = subset[f"lvl_{label}"] > LEVEL_THRESHOLD
+        decided_illegal = (
+            subset[f"illegal_{label}"]
+            if f"illegal_{label}" in subset.columns
+            else subset[f"lvl_{label}"] > LEVEL_THRESHOLD
+        )
         truly_illegal = subset["true_level"] > LEGAL_LIMIT_PCT
         metrics[f"within_compliance_{label}"] = _ratio(
             (decided_illegal == truly_illegal).sum(), len(subset)
