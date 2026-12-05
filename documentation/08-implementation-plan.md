@@ -130,6 +130,32 @@ strict mypy, and 179 passing default tests (92% overall coverage). M6 is next.
 
 ## M6 — PSNet (E2)
 
+**Status: completed 2026-12-05.** The 107,879-parameter network, training-only
+standardisation, masked loss, sampling, mixed-precision training, early stopping,
+checkpoints and CLI integration are implemented. CPU fitting is reproducible and
+the synthetic learning test passes. Final all-patty fitting and checkpoint
+prediction are also implemented; final training uses the median best epoch of
+a completed P1 run with matching configuration and data.
+
+E7 completed in `runs/20261204-212128_psnet-hsi-permuted_p1/`: 20.0% balanced
+accuracy, within the predeclared 18–32% range. Its folds match B1's control, and
+all five checkpoints and 240 instance-output files pass the artifact audit.
+P1 completed all 25 folds in `runs/20261205-010421_psnet-hsi_p1/`; P2 completed
+all ten splits in `runs/20261205-013549_psnet-hsi_p2/`. The review in
+`runs/20261205-072000_psnet-review_m6/` validates all 40 P1/P2/E7 checkpoints
+and 2,160 instance-output files. Results and limitations are recorded in
+[Evaluation §14](05-evaluation-protocol.md#14-m6-psnet-results).
+
+The final model is `runs/20261205-072014_psnet-hsi_final/model.pt`, fitted on
+all 240 patties for 45 epochs (the P1 median best epoch). It supplies demonstration
+predictions, not a new performance estimate. Measured fitting times and the
+observed slowdown are recorded in Architecture §12.
+
+Validation: formatting, lint and strict mypy pass; 259 default tests pass with
+92% overall coverage in 26.62 s. The extended synthetic learning test and CUDA
+checkpoint test pass separately. **M7 is next:** P3, ablations and sensitivity;
+the fixed PSNet configuration is not tuned against the observed test results.
+
 **Tasks:**
 
 - `models/psnet_net.py` (the network of [04 §4](04-method-psnet.md#4-network-architecture)) and `models/psnet.py` (the adapter).

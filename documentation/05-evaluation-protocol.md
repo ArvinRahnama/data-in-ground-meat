@@ -319,3 +319,50 @@ write_baseline_review(paths, Path("runs/m5-review-rebuilt"))
 ```
 
 > All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 14. M6 PSNet results
+
+Completed 2026-12-05 using the fixed `configs/psnet_hsi.yaml` settings and
+ADR-0010. The review is
+`runs/20261205-072000_psnet-review_m6/psnet_report.md`; its manifest identifies
+the PSNet P1/P2/E7 runs and matched B1 comparison runs.
+
+| Model | P1 T1 balanced accuracy (mean ± SD) | P2 T1 accuracy | P3 T1 balanced accuracy | P1 T2 RMSE (% w/w) | P1 T3 macro-F1 |
+|---|---:|---:|---:|---:|---:|
+| PSNet | 85.08% ± 1.16 pp | 84.58% | Pending M7 | 1.135 | 0.8701 |
+| B1+B3 | 98.00% ± 0.54 pp | 98.06% | 40.42% | 0.597 | 0.9607 |
+
+PSNet's P1 balanced-accuracy bootstrap interval is 82.08–87.92%. Its P2
+accuracy interval is 81.07–88.12%, and P2 level RMSE is 1.184% w/w. P1 pools
+out-of-fold predictions within each repeat and averages five repeats; P2
+averages ten saved splits. The supplied run metrics retain all task, cell and
+uncertainty results.
+
+The E7 permutation control scored **20.00%** balanced accuracy and passed the
+predeclared 18–32% gate on exactly the baseline control's saved repeat-0 folds.
+The artifact review checked all 40 folds across P1/P2/E7, including 2,160
+patty predictions and instance-output files, fitting-code provenance, validation
+indices, selected epochs and checkpoint presence.
+
+The fixed PSNet configuration underperforms the reproduced B1 baseline on
+P1/P2; these results support no superiority claim. PSNet's acquisition-day
+robustness remains unmeasured until M7. Complete the planned P3 evaluation and
+ablations before reviewing the conditional M7b improvement ladder; do not tune
+the current configuration using these test results.
+
+To regenerate the review into a new directory:
+
+```python
+import json
+from pathlib import Path
+from data_in_beef.evaluation.psnet_reporting import write_psnet_review
+
+manifest = json.loads(Path("runs/20261205-072000_psnet-review_m6/run_manifest.json").read_text())
+write_psnet_review(
+    [Path(p) for p in manifest["psnet"]],
+    [Path(p) for p in manifest["baselines"]],
+    Path("runs/m6-review-rebuilt"),
+)
+```
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

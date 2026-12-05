@@ -16,6 +16,7 @@ An ADR records one significant decision: its context, the decision itself, its c
 | [0007](0007-pre-declared-improvement-ladder.md) | Pre-declared improvement ladder | Accepted |
 | [0008](0008-fixed-confound-audit-probe.md) | Fixed component count and saved randomisation for the E0 day probe | Accepted |
 | [0009](0009-baseline-selection-and-hierarchy.md) | Baseline selection, hierarchy outputs and permutation control | Accepted |
+| [0010](0010-psnet-training-and-checkpoints.md) | PSNet training, validation and checkpoint boundaries | Accepted |
 
 ## Template
 

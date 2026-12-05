@@ -18,8 +18,17 @@ from typing import Any
 import pandas as pd
 
 from data_in_beef import __version__
+from data_in_beef.errors import ConfigError
 
-__all__ = ["DONE_FILE", "RunWriter", "capture_environment", "create_run_dir", "is_done"]
+__all__ = [
+    "DONE_FILE",
+    "RunWriter",
+    "capture_environment",
+    "create_run_dir",
+    "is_done",
+    "read_run_json",
+    "read_run_table",
+]
 
 DONE_FILE = "DONE"
 _PACKAGES = ("numpy", "scipy", "pandas", "scikit-learn", "torch", "matplotlib", "pillow", "pyyaml")
@@ -128,6 +137,23 @@ class RunWriter:
 def is_done(path: Path) -> bool:
     """Return whether a run directory is complete."""
     return (path / DONE_FILE).is_file()
+
+
+def read_run_json(path: Path, name: str) -> dict[str, Any]:
+    """Read a JSON mapping from a completed experiment run."""
+    if not is_done(path):
+        raise ConfigError(f"run is incomplete: {path}")
+    value = json.loads((path / name).read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ConfigError(f"{name} must contain a mapping")
+    return value
+
+
+def read_run_table(path: Path, name: str) -> pd.DataFrame:
+    """Read a CSV table from a completed experiment run."""
+    if not is_done(path):
+        raise ConfigError(f"run is incomplete: {path}")
+    return pd.read_csv(path / name)
 
 
 def _clean(value: Any) -> Any:

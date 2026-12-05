@@ -118,6 +118,7 @@ graph TD
   training --> models
   training --> spectra
   training --> data
+  training --> splits
   inference --> models
   inference --> spectra
   models --> spectra
@@ -137,7 +138,7 @@ graph TD
   - `utils` imports `errors` and the root;
   - `errors` imports nothing.
 - Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
-- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
+- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
 - `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation` and `utils.seeding` (which seeds torch). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
 
 ## 5. Core types and interfaces
@@ -230,7 +231,7 @@ class PattyModel(Protocol):
 
 ## 6. Configuration
 
-- **Format:** YAML files are loaded into frozen dataclasses by `config.load(path)`.
+- **Format:** YAML files are read with `config.read_yaml(path)` and converted to frozen dataclasses with `config.from_mapping`.
 - **Strictness:** unknown keys and wrong types raise `ConfigError`. Silent defaults for misspelled keys are forbidden.
 - **Overrides:** environment variables take precedence over `paths.yaml`:
   - `DIB_DATA_ROOT` sets `paths.data_root`;
@@ -240,7 +241,6 @@ class PattyModel(Protocol):
 
 ```yaml
 # configs/psnet_hsi.yaml
-name: psnet-hsi
 source:
   kind: hsi_pixels
   band_start: 32          # wvrec: drop the first 32 low-SNR bands
@@ -249,32 +249,25 @@ preprocess:
   channels: [snv, sg1]
   sg_window: 15
   sg_polyorder: 2
-model:
-  kind: psnet
-  widths: [32, 32, 64, 128, 128]
-  se_reduction: 8
-  dropout: 0.3
-  embedding: 64
+model: psnet
 training:
   pixels_per_patty: 256
   batch_size: 512
   lr: 2.0e-3
+  min_lr: 1.0e-5
   weight_decay: 1.0e-4
   warmup_epochs: 2
   max_epochs: 60
   patience: 10
+  dropout: 0.3
   label_smoothing: 0.05
   level_loss_weight: 0.5
   huber_delta: 1.0
-  ensemble_members: 1     # ladder rung R1 uses 5 (04 §15)
-  standardisation_max_pixels: 200000
-  augment:
-    binning: {p: 0.5, sizes: [2, 4]}
-    tilt: {p: 0.5, max_slope: 0.05}
-    shift: {p: 0.3, max_bands: 1.0}
-    noise: {p: 1.0, sigma: 0.002}
-inference:
-  binned_tta: false       # ladder rung R2 (04 §15)
+  statistics_pixels: 200000
+  validation_pixels: 1024
+  binning_p: 0.5
+  binning_sizes: [2, 4]
+  augment: true
 evaluation:
   protocols: [p1, p2]
   p1: {n_splits: 5, n_repeats: 5}
@@ -282,8 +275,14 @@ evaluation:
   inner_val: {per_protein_cell: 1, controls: 6}
   base_seed: 0
   save_instance_outputs: true
-device: auto              # auto | cuda | cpu
+n_boot: 2000
 ```
+
+Select the device with `--device auto|cuda|cpu`. The network widths, SE reduction
+and embedding size are fixed by Method §4. Tilt, shift and noise use the fixed
+`AugmentSettings` defaults of Method §6. Ensemble, attention-pooling and binned
+test-time inference options belong to M7b and are not accepted configuration keys
+yet. Unknown keys fail rather than silently changing the experiment.
 
 ## 7. Run directory and output files
 
@@ -301,7 +300,7 @@ runs/20261201-143012_psnet-hsi_p1/
 ├── metrics.json              per protocol: mean, sd, 95 % CI of every metric
 ├── training_log.csv          PSNet: repeat, fold, epoch, train_loss, val_loss, lr, seconds
 ├── instance_outputs/         optional: r{repeat}_{code}.npz → type_proba (n,4) f16, level (n,3) f16
-├── models/                   r{repeat}_f{fold}.pt: weights + standardisation stats + config hash
+├── models/                   r{repeat}_f{fold}.pt: weights + standardisation stats + config + provenance
 ├── figures/
 ├── run.log
 └── DONE                      written last; `report` ignores directories without it
@@ -336,6 +335,14 @@ its catalogue digest describes permuted labels. The original catalogue digest is
 retained in environment metadata. `evaluation.baseline_reporting` writes the M5
 gate review from completed runs; the general M10 report remains planned.
 
+PSNet `fit_details/` files additionally record fitting codes, fixed validation
+indices, selected epochs, device and precision. `train-final` writes `model.pt`,
+`training_log.csv`, `fit_details.json`, configuration, environment and `DONE`;
+its environment identifies the reference P1 run. It produces no test metrics.
+`predict` writes decisions and checkpoint provenance to a separate completed run.
+`evaluation.psnet_reporting.write_psnet_review` validates the M6 artifacts and
+writes a comparison with B1, explicitly retaining the pending PSNet P3 limitation.
+
 ## 8. Data flow
 
 ```mermaid
@@ -365,8 +372,8 @@ flowchart LR
 | `splits` | Writes the folds of a protocol for inspection | `--protocol {p1,p2,p3}` |
 | `audit` | E0 confound audit | `--config configs/audit.yaml` |
 | `evaluate` | Runs a model config over a protocol | `--config`, `--protocol`, `--repeats`, `--device` |
-| `train-final` | Trains the final all-patty model | `--config` |
-| `predict` | Predicts patties with a saved model | `--model`, `--codes …` or `--all` |
+| `train-final` | Trains the final all-patty model using a completed P1 run's median best epoch | `--config`, `--run`, `--device` |
+| `predict` | Predicts patties with a saved model | `--model`, `--codes …` or `--all`, `--device` |
 | `importance` | Band importance for a run | `--run` |
 | `maps` | Chemical maps from a run's instance outputs | `--run`, `--codes` |
 | `fuse` | Late fusion (E8) or stacking (R4) of two completed runs with identical splits → a new run directory | `RUN_A RUN_B`, `--weights {equal,inner}` |
@@ -414,11 +421,30 @@ All integration tests and the default test gate run on this fixture. Tests again
 | P1 (25 folds) | < 1 h |
 | Baselines, P1 | < 5 min on CPU |
 
-Pre-processing during training runs on the GPU, using `spectra.preprocess_torch`. The SG filter is a `conv1d` with `scipy.signal.savgol_coeffs` weights. A unit test checks the NumPy and torch implementations against each other (`atol = 1e-5`).
+**M6 measurements (2026-12-05):** on the RTX 5070 laptop GPU, P1 fitting took
+30.87 minutes total across 25 folds (median 66.77 s, mean 74.08 s, maximum
+359.54 s). P2 took 10.98 minutes across ten splits (median 57.01 s, mean
+65.87 s, maximum 147.38 s). These fitting times include preprocessing and
+validation but exclude final test inference and output writing.
+
+The two-minute per-fold figure is a steady-state target, not a hard upper bound
+on this laptop. P1 had a prolonged slowdown in repeat 2, fold 4; changing only
+that process's execution-speed power policy restored epoch times from about
+10 s to 1.1 s. The experimental configuration and folds were unchanged, and the
+slow interval is retained in the recorded timings. P1 stayed within its one-hour
+total budget. Future timing comparisons should record the power policy and
+avoid treating the slowest observed fold as steady-state throughput.
+
+Pre-processing during training runs on the GPU in float32, using
+`spectra.preprocess_torch`. The SG filter multiplies by the exact linear operator
+for `mode="interp"`, including edge handling. A unit test checks the NumPy and
+torch implementations against each other (`atol = 1e-5`). Network operations
+use bfloat16 autocast on CUDA. [ADR-0010](adr/0010-psnet-training-and-checkpoints.md)
+records the training, validation and checkpoint boundaries.
 
 ## 13. Extension points
 
-- **New model:** implement `PattyModel`, add a `model.kind` in `config.py`, and add a factory entry. No change to the evaluation is needed.
+- **New model:** implement `PattyModel`, add a typed model configuration and an experiment factory. No change to the evaluation loop is needed.
 - **New input representation:** implement `InstanceSource`.
 - **Fusion and stacking:** these operate on completed runs through `fuse`, so they need no model code. `fuse` refuses runs whose `splits.json` hashes differ.
 - **New protocol:** add a generator to `splits.py`, together with its invariants and tests.

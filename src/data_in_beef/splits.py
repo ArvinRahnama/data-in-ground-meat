@@ -33,6 +33,7 @@ __all__ = [
     "make_p2",
     "make_p3",
     "save_folds",
+    "validate_fold",
     "validate_folds",
 ]
 
@@ -221,6 +222,23 @@ def make_folds(catalog: Catalog, protocol: Protocol, config: EvaluationConfig) -
     return folds
 
 
+def validate_fold(fold: Fold, catalog: Catalog) -> None:
+    """Check one fold's identities, disjointness and training-class coverage."""
+    known = set(catalog.codes)
+    train, val, test = set(fold.train), set(fold.val), set(fold.test)
+    if (train & val) or (train & test) or (val & test):
+        raise LeakageError(f"{fold.key}: patties shared between train, val and test")
+    if not (train | val | test) <= known:
+        raise LeakageError(f"{fold.key}: patties not in the catalogue")
+    if (train | val | test) != known:
+        raise LeakageError(f"{fold.key}: some patties are in no set")
+    if any(len(part) != len(set(part)) for part in (fold.train, fold.val, fold.test)):
+        raise LeakageError(f"{fold.key}: duplicate patty codes")
+    missing = set(Protein) - {catalog.patty(c).protein for c in train}
+    if missing:
+        raise LeakageError(f"{fold.key}: no {sorted(p.label for p in missing)} in training")
+
+
 def validate_folds(folds: Sequence[Fold], catalog: Catalog) -> None:
     """Check the split invariants I1 and the protocol structure (05 section 4).
 
@@ -234,19 +252,8 @@ def validate_folds(folds: Sequence[Fold], catalog: Catalog) -> None:
     known = set(catalog.codes)
     tests_by_group: dict[tuple[str, int], Counter[str]] = defaultdict(Counter)
     for fold in folds:
-        train, val, test = set(fold.train), set(fold.val), set(fold.test)
-        if (train & val) or (train & test) or (val & test):
-            raise LeakageError(f"{fold.key}: patties shared between train, val and test")
-        if not (train | val | test) <= known:
-            raise LeakageError(f"{fold.key}: patties not in the catalogue")
-        if (train | val | test) != known:
-            raise LeakageError(f"{fold.key}: some patties are in no set")
-        if len(train) != len(fold.train) or len(test) != len(fold.test):
-            raise LeakageError(f"{fold.key}: duplicate patty codes")
-        missing = set(Protein) - {catalog.patty(c).protein for c in train}
-        if missing:
-            raise LeakageError(f"{fold.key}: no {sorted(p.label for p in missing)} in training")
-        tests_by_group[(fold.protocol, fold.repeat)].update(test)
+        validate_fold(fold, catalog)
+        tests_by_group[(fold.protocol, fold.repeat)].update(fold.test)
     for (protocol, repeat), counts in tests_by_group.items():
         if protocol in ("p1", "p3") and (set(counts) != known or max(counts.values()) != 1):
             raise LeakageError(

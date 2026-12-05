@@ -20,6 +20,7 @@ from data_in_beef.config import (
     AuditConfig,
     BaselineConfig,
     PathsConfig,
+    PSNetConfig,
     from_mapping,
     load_paths,
     read_yaml,
@@ -166,7 +167,7 @@ def _evaluate_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the options of ``evaluate``."""
     _config_arguments(parser)
     parser.add_argument(
-        "--permutation-control", action="store_true", help="E7: permuted B1 on P1 repeat 0"
+        "--permutation-control", action="store_true", help="E7: permuted labels on P1 repeat 0"
     )
     parser.add_argument(
         "--protocol", choices=PROTOCOLS, required=True, help="split protocol (05 section 4)"
@@ -180,12 +181,28 @@ def _evaluate_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _handle_evaluate(args: argparse.Namespace) -> int:
-    """Run configured chemometric baselines on saved patty folds."""
+    """Run a configured model on saved patty folds."""
     from data_in_beef.experiments.baselines import run_baselines  # noqa: PLC0415
 
+    raw = read_yaml(args.config)
+    if raw.get("model") == "psnet":
+        from data_in_beef.experiments.psnet import run_psnet  # noqa: PLC0415
+
+        psnet_config = from_mapping(PSNetConfig, raw, where=str(args.config))
+        run = run_psnet(
+            _paths(args),
+            psnet_config,
+            args.protocol,
+            device=args.device,
+            repeats=args.repeats,
+            permutation_control=args.permutation_control,
+            log_level=args.log_level,
+        )
+        print(f"evaluation: {run}")
+        return EXIT_OK
     if args.device == "cuda":
         raise DataInBeefError("chemometric baselines run on CPU; use --device cpu or auto")
-    config = from_mapping(BaselineConfig, read_yaml(args.config), where=str(args.config))
+    config = from_mapping(BaselineConfig, raw, where=str(args.config))
     runs = run_baselines(
         _paths(args),
         config,
@@ -207,6 +224,33 @@ def _predict_arguments(parser: argparse.ArgumentParser) -> None:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--codes", nargs="+", metavar="CODE", help="patty codes, e.g. 20304")
     target.add_argument("--all", action="store_true", help="predict all 240 patties")
+    parser.add_argument("--device", choices=DEVICES, default="auto", help="compute device")
+
+
+def _final_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the configuration and P1 reference for final all-patty fitting."""
+    _config_arguments(parser)
+    _run_arguments(parser)
+    parser.add_argument("--device", choices=DEVICES, default="auto", help="compute device")
+
+
+def _handle_final(args: argparse.Namespace) -> int:
+    """Fit the final model using the median best epoch of a completed P1 run."""
+    from data_in_beef.experiments.final import run_final  # noqa: PLC0415
+
+    config = from_mapping(PSNetConfig, read_yaml(args.config), where=str(args.config))
+    run = run_final(_paths(args), config, args.run, device=args.device, log_level=args.log_level)
+    print(f"final model: {run / 'model.pt'}")
+    return EXIT_OK
+
+
+def _handle_predict(args: argparse.Namespace) -> int:
+    """Write decisions from a saved checkpoint."""
+    from data_in_beef.experiments.final import run_predict  # noqa: PLC0415
+
+    run = run_predict(_paths(args), args.model, args.codes, device=args.device)
+    print(f"predictions: {run / 'predictions.csv'}")
+    return EXIT_OK
 
 
 def _run_arguments(parser: argparse.ArgumentParser) -> None:
@@ -278,8 +322,10 @@ COMMANDS: tuple[Command, ...] = (
             _config_arguments, _handle_audit),
     Command("evaluate", "evaluate a model configuration over a split protocol", "M3",
             _evaluate_arguments, _handle_evaluate),
-    Command("train-final", "train the final model on all 240 patties", "M6", _config_arguments),
-    Command("predict", "predict patties with a saved model", "M6", _predict_arguments),
+    Command("train-final", "train the final model on all 240 patties", "M6", _final_arguments,
+            _handle_final),
+    Command("predict", "predict patties with a saved model", "M6", _predict_arguments,
+            _handle_predict),
     Command("importance", "compute band importance for a completed run", "M8", _run_arguments),
     Command("maps", "render chemical maps from a completed run", "M8", _maps_arguments),
     Command("fuse", "fuse or stack two completed runs with identical splits", "M9",

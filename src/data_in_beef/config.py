@@ -31,11 +31,13 @@ __all__ = [
     "InnerValConfig",
     "P1Config",
     "P2Config",
+    "PSNetConfig",
     "PathsConfig",
     "PreprocessConfig",
     "Protocol",
     "SourceConfig",
     "SourceKindName",
+    "TrainingConfig",
     "from_mapping",
     "load_paths",
     "read_yaml",
@@ -346,3 +348,89 @@ class BaselineConfig:
             raise ConfigError("sg_window must be odd and at least 3")
         if self.n_boot < 0:
             raise ConfigError("n_boot must be non-negative")
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class TrainingConfig:
+    """Fixed PSNet optimisation and sampling settings (04 sections 5 and 6)."""
+
+    pixels_per_patty: int = 256
+    batch_size: int = 512
+    statistics_pixels: int = 200_000
+    validation_pixels: int = 1024
+    max_epochs: int = 60
+    patience: int = 10
+    warmup_epochs: int = 2
+    lr: float = 0.002
+    min_lr: float = 0.00001
+    weight_decay: float = 0.0001
+    dropout: float = 0.3
+    label_smoothing: float = 0.05
+    level_loss_weight: float = 0.5
+    huber_delta: float = 1.0
+    binning_p: float = 0.5
+    binning_sizes: tuple[int, ...] = (2, 4)
+    augment: bool = True
+
+    def __post_init__(self) -> None:
+        """Reject invalid settings before reading any spectra."""
+        import math  # noqa: PLC0415 - validation only
+
+        for name in (
+            "pixels_per_patty",
+            "batch_size",
+            "statistics_pixels",
+            "validation_pixels",
+            "max_epochs",
+            "patience",
+        ):
+            if getattr(self, name) < 1:
+                raise ConfigError(f"training.{name} must be positive")
+        if not 0 <= self.warmup_epochs < self.max_epochs:
+            raise ConfigError("warmup_epochs must be non-negative and smaller than max_epochs")
+        for name in ("lr", "min_lr", "huber_delta"):
+            if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
+                raise ConfigError(f"training.{name} must be finite and positive")
+        for name in ("weight_decay", "level_loss_weight"):
+            if not math.isfinite(getattr(self, name)) or getattr(self, name) < 0:
+                raise ConfigError(f"training.{name} must be finite and non-negative")
+        if self.min_lr > self.lr:
+            raise ConfigError("min_lr must not exceed lr")
+        if not 0 <= self.dropout < 1 or not 0 <= self.label_smoothing <= 1:
+            raise ConfigError("invalid dropout or label_smoothing")
+        if not 0 <= self.binning_p <= 1 or not self.binning_sizes or min(self.binning_sizes) < 1:
+            raise ConfigError("invalid binning settings")
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class PSNetConfig:
+    """PSNet HSI evaluation with explicit input, training and split configurations."""
+
+    model: Literal["psnet"] = "psnet"
+    source: SourceConfig = dataclasses.field(default_factory=SourceConfig)
+    preprocess: PreprocessConfig = dataclasses.field(default_factory=PreprocessConfig)
+    training: TrainingConfig = dataclasses.field(default_factory=TrainingConfig)
+    evaluation: EvaluationConfig = dataclasses.field(
+        default_factory=lambda: EvaluationConfig(save_instance_outputs=True)
+    )
+    n_boot: int = 2000
+
+    def __post_init__(self) -> None:
+        """Validate the implemented HSI input contract and fixed two-channel architecture."""
+        if self.source.kind != "hsi_pixels":
+            raise ConfigError("PSNet evaluation currently requires hsi_pixels; microNIR is M9")
+        if not 0 <= self.source.band_start < self.source.band_stop <= 256:  # noqa: PLR2004
+            raise ConfigError("invalid HSI band range")
+        n_bands = self.source.band_stop - self.source.band_start
+        p = self.preprocess
+        if p.channels != ("snv", "sg1"):
+            raise ConfigError("PSNet currently requires channels [snv, sg1]")
+        if (
+            n_bands < 8  # noqa: PLR2004 - three pooling stages
+            or p.sg_window > n_bands
+            or p.sg_window % 2 == 0
+            or not 1 <= p.sg_polyorder < p.sg_window
+        ):
+            raise ConfigError("invalid band count or Savitzky-Golay settings")
+        if self.n_boot < 0 or self.evaluation.base_seed < 0:
+            raise ConfigError("n_boot and base_seed must be non-negative")

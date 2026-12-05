@@ -2,7 +2,7 @@
 
 This project detects and classifies plant proteins (pea, soybean, chickpea) added to beef patties, using near-infrared (NIR) hyperspectral images.
 
-> **Status:** M0–M5 implemented, including the confound audit, chemometric baselines under P1/P2/P3, and the B1 permutation control. Both M5 gates passed. `evaluate` runs the HSI baseline suite; PSNet training (M6) and the general `report` command remain planned. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
+> **Status:** M0–M6 are complete: baselines and the confound audit, PSNet P1/P2 evaluations, permutation controls, and final-model fitting/prediction. M7 is next: leave-one-day-out PSNet evaluation, ablations and sensitivity. The general `report` command remains planned. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
 
 ## What the system will do
 
@@ -37,7 +37,7 @@ PSNet is compared against a faithful reproduction of the reference chemometric m
 .
 ├── README.md               this file
 ├── documentation/          specification: dataset, method, evaluation, architecture, standards, plan, ADRs
-├── configs/                paths and audit configuration (YAML)
+├── configs/                paths and experiment configurations (YAML)
 ├── src/data_in_beef/        Python package
 ├── tests/                  unit and integration tests
 ├── notebooks/              exploration only, never the source of results [planned]
@@ -79,12 +79,27 @@ bootstrap intervals in immutable run directories. The completed M5 review is
 the ten input runs. [Evaluation §13](documentation/05-evaluation-protocol.md#13-m5-baseline-results)
 records the results and their day-confound limitation.
 
-The following commands are planned for later milestones:
+Run PSNet's permutation control before its full evaluations:
 
 ```bash
-python -m data_in_beef evaluate --config configs/psnet_hsi.yaml --protocol p1
-python -m data_in_beef report runs/<baseline-run> runs/<psnet-run>
+python -m data_in_beef evaluate --config configs/psnet_hsi.yaml --protocol p1 --permutation-control --device cuda
+python -m data_in_beef evaluate --config configs/psnet_hsi.yaml --protocol p1 --device cuda
+python -m data_in_beef evaluate --config configs/psnet_hsi.yaml --protocol p2 --device cuda
+python -m data_in_beef train-final --config configs/psnet_hsi.yaml --run runs/<completed-psnet-p1-run> --device cuda
+python -m data_in_beef predict --model runs/<final-run>/model.pt --codes 20304
 ```
+
+Use `--device cpu` when CUDA is unavailable. Training restores the best
+inner-validation epoch; test inference uses every pixel. Final fitting uses all
+patties for the median P1 best epoch. Its outputs are demonstrations, with no
+independent performance estimate. The general cross-run `report` command is
+planned for M10.
+
+The M6 review is `runs/20261205-072000_psnet-review_m6/psnet_report.md`;
+[Evaluation §14](documentation/05-evaluation-protocol.md#14-m6-psnet-results)
+records the results and limitations. The final model is
+`runs/20261205-072014_psnet-hsi_final/model.pt`, fitted for the P1-selected
+45 epochs. Run outputs and weights remain local.
 
 ## References
 
