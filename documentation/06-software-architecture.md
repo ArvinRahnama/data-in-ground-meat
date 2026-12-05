@@ -138,7 +138,7 @@ graph TD
   - `utils` imports `errors` and the root;
   - `errors` imports nothing.
 - Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
-- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
+- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
 - `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation` and `utils.seeding` (which seeds torch). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
 
 ## 5. Core types and interfaces
@@ -342,6 +342,12 @@ its environment identifies the reference P1 run. It produces no test metrics.
 `predict` writes decisions and checkpoint provenance to a separate completed run.
 `evaluation.psnet_reporting.write_psnet_review` validates the M6 artifacts and
 writes a comparison with B1, explicitly retaining the pending PSNet P3 limitation.
+`evaluation.robustness_reporting` supplies the M7 E3 report from eight completed
+P1/P3 runs. It checks matching folds, catalogue/cache hashes, patty metadata and
+within-model configurations (excluding the protocol allowlist). P3 requires one
+held-out day per fold with that day absent from fitting and validation. Overall
+P3 metrics pool predictions; per-day metrics include class support. Outputs
+include CSV tables, a source-run manifest, Markdown and a final `DONE` marker.
 
 ## 8. Data flow
 
@@ -377,7 +383,7 @@ flowchart LR
 | `importance` | Band importance for a run | `--run` |
 | `maps` | Chemical maps from a run's instance outputs | `--run`, `--codes` |
 | `fuse` | Late fusion (E8) or stacking (R4) of two completed runs with identical splits → a new run directory | `RUN_A RUN_B`, `--weights {equal,inner}` |
-| `report` | Tables A–H, figures, H1–H5 tests and targets G1–G8 across runs | `RUN …`, `--out` |
+| `report` | E3 per-day metrics and P1/P3 gaps (`--section robustness`); full tables A–H and tests planned for M10 | `RUN …`, `--section {all,robustness}`, `--out` |
 
 ## 10. Caches
 

@@ -2,7 +2,7 @@
 
 This project detects and classifies plant proteins (pea, soybean, chickpea) added to beef patties, using near-infrared (NIR) hyperspectral images.
 
-> **Status:** M0–M6 are complete: baselines and the confound audit, PSNet P1/P2 evaluations, permutation controls, and final-model fitting/prediction. M7 is next: leave-one-day-out PSNet evaluation, ablations and sensitivity. The general `report` command remains planned. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
+> **Status:** M0–M6 are complete: baselines and the confound audit, PSNet P1/P2 evaluations, permutation controls, and final-model fitting/prediction. M7 is underway: leave-one-day-out evaluation and `report --section robustness` are complete; ablations and sensitivity remain. The full statistical report remains planned for M10. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
 
 ## What the system will do
 
@@ -85,6 +85,7 @@ Run PSNet's permutation control before its full evaluations:
 python -m data_in_beef evaluate --config configs/psnet_hsi.yaml --protocol p1 --permutation-control --device cuda
 python -m data_in_beef evaluate --config configs/psnet_hsi.yaml --protocol p1 --device cuda
 python -m data_in_beef evaluate --config configs/psnet_hsi.yaml --protocol p2 --device cuda
+python -m data_in_beef evaluate --config configs/psnet_hsi_p3.yaml --protocol p3 --device cuda
 python -m data_in_beef train-final --config configs/psnet_hsi.yaml --run runs/<completed-psnet-p1-run> --device cuda
 python -m data_in_beef predict --model runs/<final-run>/model.pt --codes 20304
 ```
@@ -94,6 +95,16 @@ inner-validation epoch; test inference uses every pixel. Final fitting uses all
 patties for the median P1 best epoch. Its outputs are demonstrations, with no
 independent performance estimate. The general cross-run `report` command is
 planned for M10.
+
+For the E3 comparison, pass the eight completed P1/P3 runs (PSNet, B1, B2 and
+RH) to `python -m data_in_beef report --section robustness --out runs/<new-report>
+<RUN1> <RUN2> <RUN3> <RUN4> <RUN5> <RUN6> <RUN7> <RUN8>` on one line. The report
+checks matching data, folds and settings, then writes per-day metrics and
+P1-to-P3 balanced-accuracy drops. The P3 preset changes only the protocol
+allowlist; training settings stay fixed.
+The completed E3 report is `runs/20261205-074200_robustness_e3/robustness_report.md`;
+[Evaluation §15](documentation/05-evaluation-protocol.md#15-m7-acquisition-day-robustness-e3)
+records its results and limitations.
 
 The M6 review is `runs/20261205-072000_psnet-review_m6/psnet_report.md`;
 [Evaluation §14](documentation/05-evaluation-protocol.md#14-m6-psnet-results)

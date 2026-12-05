@@ -288,11 +288,32 @@ def _report_arguments(parser: argparse.ArgumentParser) -> None:
         "runs", type=Path, nargs="+", metavar="RUN", help="completed run directories"
     )
     parser.add_argument(
+        "--section",
+        choices=("all", "robustness"),
+        default="all",
+        help="robustness: E3 P1/P3 comparison; all: full report (M10)",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         metavar="DIR",
-        help="output directory (default: documentation/results)",
+        help="new output directory (required for robustness)",
     )
+
+
+def _handle_report(args: argparse.Namespace) -> int:
+    """Write the available report section, leaving the full M10 report explicit."""
+    if args.section == "all":
+        logger.error("The full report is planned for M10; use --section robustness for E3.")
+        return EXIT_NOT_IMPLEMENTED
+    if args.out is None:
+        logger.error("--out is required for the robustness report")
+        return EXIT_FAILURE
+    from data_in_beef.experiments.report import run_robustness_report  # noqa: PLC0415
+
+    run_robustness_report(args.runs, args.out)
+    print(f"Robustness report: {args.out}")
+    return EXIT_OK
 
 
 def _handle_splits(args: argparse.Namespace) -> int:
@@ -331,7 +352,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("fuse", "fuse or stack two completed runs with identical splits", "M9",
             _fuse_arguments),
     Command("report", "build tables, figures, hypothesis tests and targets across runs", "M10",
-            _report_arguments),
+            _report_arguments, _handle_report),
 )  # fmt: skip
 
 

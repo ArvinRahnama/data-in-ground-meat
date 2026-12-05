@@ -329,7 +329,7 @@ the PSNet P1/P2/E7 runs and matched B1 comparison runs.
 
 | Model | P1 T1 balanced accuracy (mean ± SD) | P2 T1 accuracy | P3 T1 balanced accuracy | P1 T2 RMSE (% w/w) | P1 T3 macro-F1 |
 |---|---:|---:|---:|---:|---:|
-| PSNet | 85.08% ± 1.16 pp | 84.58% | Pending M7 | 1.135 | 0.8701 |
+| PSNet | 85.08% ± 1.16 pp | 84.58% | 18.33% (E3, §15) | 1.135 | 0.8701 |
 | B1+B3 | 98.00% ± 0.54 pp | 98.06% | 40.42% | 0.597 | 0.9607 |
 
 PSNet's P1 balanced-accuracy bootstrap interval is 82.08–87.92%. Its P2
@@ -345,9 +345,9 @@ patty predictions and instance-output files, fitting-code provenance, validation
 indices, selected epochs and checkpoint presence.
 
 The fixed PSNet configuration underperforms the reproduced B1 baseline on
-P1/P2; these results support no superiority claim. PSNet's acquisition-day
-robustness remains unmeasured until M7. Complete the planned P3 evaluation and
-ablations before reviewing the conditional M7b improvement ladder; do not tune
+P1/P2; these results support no superiority claim. The subsequent M7 P3
+result is recorded in §15. Complete the planned ablations and sensitivity
+before reviewing the conditional M7b improvement ladder; do not tune
 the current configuration using these test results.
 
 To regenerate the review into a new directory:
@@ -363,6 +363,55 @@ write_psnet_review(
     [Path(p) for p in manifest["baselines"]],
     Path("runs/m6-review-rebuilt"),
 )
+```
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 15. M7 acquisition-day robustness (E3)
+
+Completed 2026-12-05. PSNet used `configs/psnet_hsi_p3.yaml`, which changes
+only the protocol allowlist from the fixed M6 settings. All eight saved P3
+folds completed in `runs/20261205-073110_psnet-hsi_p3/`. The report command
+validated matching data, patty metadata, folds and within-model settings across
+eight P1/P3 runs and wrote
+`runs/20261205-074200_robustness_e3/robustness_report.md`.
+
+| Model | P1 T1 balanced accuracy | P3 T1 balanced accuracy | Drop (pp) | P3 T2 RMSE (% w/w) | P3 T3 macro-F1 |
+|---|---:|---:|---:|---:|---:|
+| PSNet | 85.08% | 18.33% | 66.75 | 1.969 | 0.3526 |
+| B1+B3 | 98.00% | 40.42% | 57.58 | 1.397 | 0.7051 |
+| B2+B3 | 95.50% | 41.25% | 54.25 | 1.400 | 0.6183 |
+| RH+B3 | 95.50% | 41.25% | 54.25 | 1.400 | 0.3966 |
+
+P1 averages pooled out-of-fold metrics across five repeats. P3 pools all 240
+held-out predictions before calculating its overall metrics. Per-day balanced
+accuracy averages recall only over classes present that day; it must not be
+averaged to obtain the overall P3 score. The report includes all 32 model/day
+rows and C/PP/SP/CP support counts. Control-only days have no T2 RMSE.
+
+PSNet's P3 balanced-accuracy bootstrap interval is 14.17–22.50%. Its observed
+P1-to-P3 drop exceeds every baseline's drop. These descriptive results do not
+support improved acquisition-day robustness. Formal H3 inference remains in
+the full M10 statistical report. A1–A5 ablations and inner-only S1 sensitivity
+are still required before M7 is complete or the M7b ladder is considered.
+
+The artifact audit checked eight folds, 240 predictions and 240 instance-output
+files, fitting-code provenance, validation indices and selected epochs. All
+eight checkpoints loaded on CPU with the restricted tensor loader and contained
+finite tensors. Fitting took 613.95 s total (76.74 s mean, 149.27 s maximum).
+
+To regenerate the report into a new directory:
+
+```python
+import json
+from pathlib import Path
+from data_in_beef.cli import main
+
+manifest = Path("runs/20261205-074200_robustness_e3/run_manifest.json")
+paths = list(json.loads(manifest.read_text()).values())
+raise SystemExit(main([
+    "report", *paths, "--section", "robustness", "--out", "runs/e3-review-rebuilt"
+]))
 ```
 
 > All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

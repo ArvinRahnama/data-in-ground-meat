@@ -1,0 +1,32 @@
+model: psnet
+source:
+  kind: hsi_pixels
+  band_start: 32
+  band_stop: 256
+preprocess:
+  channels: [snv, sg1]
+  sg_window: 15
+  sg_polyorder: 2
+training:
+  pixels_per_patty: 256
+  batch_size: 512
+  statistics_pixels: 200000
+  validation_pixels: 1024
+  max_epochs: 60
+  patience: 10
+  warmup_epochs: 2
+  lr: 0.002
+  min_lr: 0.00001
+  weight_decay: 0.0001
+  dropout: 0.3
+  label_smoothing: 0.05
+  level_loss_weight: 0.5
+  huber_delta: 1.0
+  binning_p: 0.5
+  binning_sizes: [2, 4]
+  augment: true
+evaluation:
+  protocols: [p3]
+  base_seed: 0
+  save_instance_outputs: true
+n_boot: 2000
