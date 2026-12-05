@@ -172,7 +172,7 @@ the fixed PSNet configuration is not tuned against the observed test results.
 
 ## M7 — Robustness and ablations (E3, E4)
 
-**Status: in progress, E3 and A5 completed 2026-12-05.** PSNet P3 completed all eight
+**Status: in progress, E3, A2 and A5 completed 2026-12-05.** PSNet P3 completed all eight
 saved folds in `runs/20261205-073110_psnet-hsi_p3/`, with 240 predictions and
 instance-output files. All checkpoints load with the restricted tensor loader;
 fitting provenance and selected epochs pass the artifact audit. The P3 preset
@@ -198,7 +198,20 @@ formatting, lint and strict typing pass. Tests cover pooled day metrics,
 checkpoint provenance, replay equality, absence of retraining and raw-logit
 aggregation even when individual softmax probabilities underflow.
 
-**Remaining:** implement and run A1–A4, complete the ablation table, and perform
+A2 completed all 25 P1 folds in `runs/20261205-133207_psnet-hsi_p1/`, with
+1,200 predictions and instance-output files. The no-augmentation preset disables
+binning and spectral transforms while retaining every other training setting.
+All checkpoint tensors are finite and fitted preprocessing statistics match
+the reference exactly. The matched report is
+`runs/a2-augmentation-review/ablation_report.md`; balanced accuracy is 85.75%
+versus 85.08% for the reference. This descriptive difference does not change
+the default configuration. See [Evaluation §17](05-evaluation-protocol.md#17-m7-no-augmentation-ablation-a2).
+
+Validation after A2: 325 default tests pass, with 93% overall coverage;
+formatting, lint and strict typing pass. The new tests verify the augmentation
+switch and reject unmatched configurations, folds, data, seeds and provenance.
+
+**Remaining:** implement and run A1, A3 and A4, complete the ablation table, and perform
 S1 sensitivity using inner validation only. M7 is not complete. The conditional
 M7b ladder and full hypothesis tests remain later work; no test result changes
 the fixed configuration.

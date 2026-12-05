@@ -453,3 +453,43 @@ python -m data_in_beef evaluate --config configs/ablations/a5_aggregation.yaml -
 ```
 
 > All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+
+## 17. M7 no-augmentation ablation (A2)
+
+Completed 2026-12-05 in `runs/20261205-133207_psnet-hsi_p1/`, using
+`configs/ablations/a2_no_augmentation.yaml`. Relative to the fixed M6 settings,
+only `training.augment` and the protocol allowlist change. The augmentation
+switch disables pixel binning, baseline tilt, band shift and Gaussian noise.
+Balanced sampling, train-only preprocessing, dropout, label smoothing, learning
+rate schedule, seeds and saved folds remain fixed.
+
+The matched report is `runs/a2-augmentation-review/ablation_report.md`.
+It checks the two runs' configuration, data, device, folds, prediction metadata,
+seeds, statistics provenance and fixed validation subsets before writing results.
+
+| Variant | P1 T1 balanced accuracy | P1 T2 RMSE (% w/w) | P1 T3 macro-F1 |
+|---|---:|---:|---:|
+| Reference, augmentation enabled | 85.08% | 1.135 | 0.8701 |
+| A2, no augmentation | 85.75% | 1.129 | 0.8862 |
+
+A2 minus reference balanced accuracy is +0.67 percentage points. A2's bootstrap
+interval is 83.00-88.42%. Metrics pool held-out predictions within each repeat
+and average five repeats; paired per-repeat changes are retained in the report.
+These are descriptive test results, not a basis for choosing a new default.
+The original augmentation configuration remains the primary method.
+
+All 25 folds, 1,200 predictions and 1,200 instance-output files passed the
+artifact audit. All saved tensors are finite, and every checkpoint's fitted
+preprocessing mean and scale match the reference exactly. Fitting took
+1,189.71 s total, 47.59 s mean and 130.08 s maximum. The first fold initially
+ran at about six seconds per epoch; disabling execution-speed throttling for
+that process restored sub-second epochs without changing experiment settings.
+
+```bash
+python -m data_in_beef report --section augmentation --out runs/a2-review-rebuilt runs/20261205-010421_psnet-hsi_p1 runs/20261205-133207_psnet-hsi_p1
+```
+
+A1, A3, A4 and inner-only S1 sensitivity remain before M7 is complete.
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

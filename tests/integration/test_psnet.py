@@ -22,6 +22,7 @@ from data_in_beef.data.sources import HsiPixelSource
 from data_in_beef.errors import LeakageError
 from data_in_beef.models.psnet import PSNet
 from data_in_beef.splits import make_folds
+from data_in_beef.training import trainer
 from data_in_beef.training.trainer import train_fold, validation_loss
 from tests.conftest import make_synthetic_dataset
 
@@ -125,6 +126,30 @@ def test_overlap_rejected_before_reading_any_spectra(psnet_data):
         with pytest.raises(LeakageError, match=r"shared|duplicate"):
             model.fit(bad, guard, cache.catalog, 0)
     assert not guard.accessed
+
+
+def test_no_augmentation_disables_binning_and_spectral_transforms(psnet_data, monkeypatch):
+    _, cache, config, folds = psnet_data
+    config = dataclasses.replace(
+        config, training=dataclasses.replace(config.training, augment=False)
+    )
+    source = HsiPixelSource(cache, config.source.band_start, config.source.band_stop)
+    sample = trainer.sample_epoch
+    probabilities = []
+
+    def checked_sample(*args, **kwargs):
+        probabilities.append(kwargs["binning_p"])
+        return sample(*args, **kwargs)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("spectral augmentation must be disabled in A2")
+
+    monkeypatch.setattr(trainer, "sample_epoch", checked_sample)
+    monkeypatch.setattr(trainer, "augment_batch", forbidden)
+    model = PSNet(config, "cpu", train_fold)
+    report = model.fit(folds[0], source, cache.catalog, 13)
+    assert probabilities == [0] * len(report.log)
+    assert report.best_epoch >= 1
 
 
 def _cli_run(psnet_data, tmp_path, epochs=1, permutation=False):

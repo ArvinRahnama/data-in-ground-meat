@@ -1,16 +1,21 @@
-"""A5 aggregation replay checks and descriptive ablation tables."""
+"""A2 augmentation comparisons and A5 aggregation replay checks."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from data_in_beef.config import PSNetConfig, from_mapping
 from data_in_beef.errors import ConfigError
 from data_in_beef.evaluation.audit_reporting import AUDIT_CAVEAT
+from data_in_beef.evaluation.metrics import HEADLINE_METRICS, compute_metrics
 from data_in_beef.evaluation.statistics import summarize_predictions
-from data_in_beef.utils.runs import RunWriter
+from data_in_beef.utils.runs import RunWriter, read_run_json, read_run_table
 
 _KEYS = ["protocol", "repeat", "fold", "code"]
 _VALUES = ["p_C", "p_PP", "p_SP", "p_CP", "lvl_PP", "lvl_SP", "lvl_CP", "pred_level"]
@@ -104,3 +109,158 @@ def write_aggregation_report(
         ]
     )
     run.write_text("ablation_report.md", "\n".join(lines))
+
+
+def _training_run(path: Path) -> dict[str, Any]:
+    snapshot = read_run_json(path, "config.json")
+    if snapshot.pop("permutation_control", None) is not False or snapshot.get("model") != "psnet":
+        raise ConfigError("A2 requires unpermuted PSNet runs")
+    config = from_mapping(PSNetConfig, snapshot)
+    splits = read_run_json(path, "splits.json")
+    environment = read_run_json(path, "environment.json")
+    rows = read_run_table(path, "predictions.csv")
+    rows["code"] = rows.code.astype(str)
+    expected = {(f["repeat"], f["fold"], c) for f in splits["folds"] for c in f["test"]}
+    identities = {
+        (r, f)
+        for r in range(config.evaluation.p1.n_repeats)
+        for f in range(config.evaluation.p1.n_splits)
+    }
+    if set(rows.protocol) != {"p1"} or any(f["protocol"] != "p1" for f in splits["folds"]):
+        raise ConfigError("A2 requires P1 evaluations")
+    if (
+        len(splits["folds"]) != len(identities)
+        or {(f["repeat"], f["fold"]) for f in splits["folds"]} != identities
+    ):
+        raise ConfigError("A2 requires every configured P1 fold")
+    if (
+        len(rows) != len(expected)
+        or set(rows[["repeat", "fold", "code"]].itertuples(index=False, name=None)) != expected
+    ):
+        raise ConfigError("A2 prediction rows differ from saved folds")
+    if (
+        rows.duplicated(["repeat", "code"]).any()
+        or not np.isfinite(rows[_VALUES].to_numpy(dtype=float)).all()
+    ):
+        raise ConfigError("A2 predictions must be finite and unique within each repeat")
+    if any(
+        not environment.get(key) for key in ("cache_digest", "catalog_digest", "selected_device")
+    ):
+        raise ConfigError("A2 run is missing data/device provenance")
+    return {
+        "path": path,
+        "config": config,
+        "splits": splits,
+        "environment": environment,
+        "rows": rows.sort_values(_KEYS).reset_index(drop=True),
+    }
+
+
+def _augmentation_pair(paths: Sequence[Path]) -> tuple[dict[str, Any], dict[str, Any]]:
+    if len(paths) != 2:  # noqa: PLR2004 - a reference/variant pair
+        raise ConfigError("A2 requires exactly two runs: reference and no augmentation")
+    runs = [_training_run(path) for path in paths]
+    keyed = {run["config"].training.augment: run for run in runs}
+    if set(keyed) != {True, False}:
+        raise ConfigError("A2 requires one augmented reference and one unaugmented run")
+    base, variant = keyed[True], keyed[False]
+    bc, vc = base["config"], variant["config"]
+    normalized = replace(
+        vc,
+        training=replace(vc.training, augment=True),
+        evaluation=replace(vc.evaluation, protocols=bc.evaluation.protocols),
+    )
+    if normalized != bc:
+        raise ConfigError("A2 may change only augmentation and the protocol allowlist")
+    if base["splits"] != variant["splits"]:
+        raise ConfigError("A2 saved folds differ")
+    if any(
+        base["environment"][key] != variant["environment"][key]
+        for key in ("cache_digest", "catalog_digest", "selected_device")
+    ):
+        raise ConfigError("A2 data or device differs")
+    metadata = [*_KEYS, "cell", "day", "true_type", "true_level", "true_compliance", "n_instances"]
+    if not np.array_equal(
+        base["rows"][metadata].to_numpy(dtype=object),
+        variant["rows"][metadata].to_numpy(dtype=object),
+    ):
+        raise ConfigError("A2 prediction metadata differs")
+    for fold in base["splits"]["folds"]:
+        key = f"p1-r{fold['repeat']}-f{fold['fold']}"
+        a, b = [read_run_json(run["path"], f"fit_details/{key}.json") for run in (base, variant)]
+        for detail in (a, b):
+            if detail.get("fold") != fold or detail.get("statistics_codes") != fold["train"]:
+                raise ConfigError(f"{key}: fitting provenance differs from saved folds")
+        if any(
+            a.get(name) != b.get(name) or name not in a
+            for name in ("seed", "statistics_pixels", "validation_indices", "precision")
+        ):
+            raise ConfigError(f"{key}: A2 seeds, statistics or validation subsets differ")
+    return base, variant
+
+
+def write_augmentation_report(paths: Sequence[Path], destination: Path) -> pd.DataFrame:
+    """Write A2's matched P1 comparison, allowing only the augmentation switch to change.
+
+    P1 scores pool folds within each repeat, then average repeats. Paired
+    per-repeat changes are descriptive; they do not choose a new configuration.
+    """
+    base, variant = _augmentation_pair(paths)
+    frames = {}
+    for name, record in (("reference", base), ("a2_no_augmentation", variant)):
+        frames[name] = pd.DataFrame(
+            {
+                int(repeat): compute_metrics(group)
+                for repeat, group in record["rows"].groupby("repeat")
+            }
+        ).T
+    summary = pd.DataFrame(
+        [{"variant": name, **frame.mean().to_dict()} for name, frame in frames.items()]
+    )
+    delta = (
+        frames["a2_no_augmentation"][list(HEADLINE_METRICS)]
+        - frames["reference"][list(HEADLINE_METRICS)]
+    )
+    delta.index.name = "repeat"
+    run = RunWriter(destination)
+    run.write_csv("ablation_summary.csv", summary)
+    run.write_csv("paired_repeat_changes.csv", delta.reset_index())
+    run.write_json(
+        "run_manifest.json", {"reference": str(base["path"]), "a2": str(variant["path"])}
+    )
+    for name, frame in frames.items():
+        frame.index.name = "repeat"
+        run.write_csv(f"{name}_repeat_metrics.csv", frame.reset_index())
+    lines = [
+        "# A2 no-augmentation ablation",
+        "",
+        "The runs use identical saved P1 folds, data, seeds, validation subsets and "
+        "non-augmentation settings. A2 disables pixel binning, baseline tilt, band shift "
+        "and Gaussian noise; balanced pixel sampling, preprocessing, dropout and "
+        "label smoothing remain unchanged.",
+        "",
+        "| Variant | T1 balanced accuracy | T2 RMSE (% w/w) | T3 macro-F1 |",
+        "|---|---:|---:|---:|",
+    ]
+    for row in summary.itertuples():
+        lines.append(
+            f"| {row.variant} | {row.t1_balanced_accuracy:.2%} | "
+            f"{row.t2_rmse:.3f} | {row.t3_macro_f1:.4f} |"
+        )
+    change = 100 * float(delta.t1_balanced_accuracy.mean())
+    lines.extend(
+        [
+            "",
+            f"A2 minus reference balanced accuracy: {change:+.2f} percentage points.",
+            "",
+            "Metrics pool held-out predictions within each P1 repeat, then average repeats. "
+            "The paired-repeat CSV records changes; uncertainty intervals remain in the "
+            "source runs. These are descriptive results and do not select a new default.",
+            "",
+            AUDIT_CAVEAT,
+            "",
+        ]
+    )
+    run.write_text("ablation_report.md", "\n".join(lines))
+    run.mark_done()
+    return summary

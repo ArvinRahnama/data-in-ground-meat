@@ -314,15 +314,15 @@ def _report_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--section",
-        choices=("all", "robustness"),
+        choices=("all", "robustness", "augmentation"),
         default="all",
-        help="robustness: E3 P1/P3 comparison; all: full report (M10)",
+        help="robustness: E3; augmentation: A2; all: full report (M10)",
     )
     parser.add_argument(
         "--out",
         type=Path,
         metavar="DIR",
-        help="new output directory (required for robustness)",
+        help="new output directory (required for a report section)",
     )
 
 
@@ -332,12 +332,18 @@ def _handle_report(args: argparse.Namespace) -> int:
         logger.error("The full report is planned for M10; use --section robustness for E3.")
         return EXIT_NOT_IMPLEMENTED
     if args.out is None:
-        logger.error("--out is required for the robustness report")
+        logger.error("--out is required for a report section")
         return EXIT_FAILURE
-    from data_in_beef.experiments.report import run_robustness_report  # noqa: PLC0415
+    from data_in_beef.experiments.report import (  # noqa: PLC0415
+        run_augmentation_report,
+        run_robustness_report,
+    )
 
-    run_robustness_report(args.runs, args.out)
-    print(f"Robustness report: {args.out}")
+    if args.section == "augmentation":
+        run_augmentation_report(args.runs, args.out)
+    else:
+        run_robustness_report(args.runs, args.out)
+    print(f"{args.section.capitalize()} report: {args.out}")
     return EXIT_OK
 
 

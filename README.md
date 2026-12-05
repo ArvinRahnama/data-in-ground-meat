@@ -2,7 +2,7 @@
 
 This project detects and classifies plant proteins (pea, soybean, chickpea) added to beef patties, using near-infrared (NIR) hyperspectral images.
 
-> **Status:** M0–M6 are complete: baselines and the confound audit, PSNet P1/P2 evaluations, permutation controls, and final-model fitting/prediction. M7 is underway: leave-one-day-out evaluation, robustness reporting and A5 aggregation are complete; A1–A4 and sensitivity remain. The full statistical report remains planned for M10. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
+> **Status:** M0–M6 are complete: baselines and the confound audit, PSNet P1/P2 evaluations, permutation controls, and final-model fitting/prediction. M7 is underway: leave-one-day-out evaluation, A2 augmentation and A5 aggregation are complete; A1, A3, A4 and sensitivity remain. The full statistical report remains planned for M10. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
 
 ## What the system will do
 
@@ -119,6 +119,17 @@ select a rule from test scores.
 The completed report is `runs/20261205-124308_psnet-aggregation_p1/ablation_report.md`;
 [Evaluation §16](documentation/05-evaluation-protocol.md#16-m7-aggregation-ablation-a5)
 records the results and remaining work.
+
+Run the A2 no-augmentation comparison with:
+
+```bash
+python -m data_in_beef evaluate --config configs/ablations/a2_no_augmentation.yaml --protocol p1 --device cuda
+python -m data_in_beef report --section augmentation --out runs/<new-a2-review> runs/<reference-p1> runs/<a2-p1>
+```
+
+The report checks matching folds, data, seeds, validation subsets and all
+non-augmentation settings. [Evaluation §17](documentation/05-evaluation-protocol.md#17-m7-no-augmentation-ablation-a2)
+records the completed comparison.
 
 The M6 review is `runs/20261205-072000_psnet-review_m6/psnet_report.md`;
 [Evaluation §14](documentation/05-evaluation-protocol.md#14-m6-psnet-results)

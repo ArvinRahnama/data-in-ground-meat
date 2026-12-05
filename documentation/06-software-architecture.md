@@ -361,6 +361,14 @@ plus relative tolerance. Dataset, folds, configuration, statistics provenance,
 wavelengths and device type are checked before accepting a replay. No fitting,
 checkpoint modification or test-based choice of aggregation occurs.
 
+A2 uses `configs/ablations/a2_no_augmentation.yaml` with the ordinary PSNet
+evaluation loop. `training.augment: false` disables both sampler binning and
+batch-level spectral transforms. `report --section augmentation` compares two
+completed P1 runs, requiring matching non-augmentation configuration, data,
+device, folds, prediction metadata, seeds, statistics provenance and validation
+subsets. It writes mean metrics, paired per-repeat changes, a source manifest
+and a report; it makes no test-based configuration choice.
+
 ## 8. Data flow
 
 ```mermaid
@@ -395,7 +403,7 @@ flowchart LR
 | `importance` | Band importance for a run | `--run` |
 | `maps` | Chemical maps from a run's instance outputs | `--run`, `--codes` |
 | `fuse` | Late fusion (E8) or stacking (R4) of two completed runs with identical splits → a new run directory | `RUN_A RUN_B`, `--weights {equal,inner}` |
-| `report` | E3 per-day metrics and P1/P3 gaps (`--section robustness`); full tables A–H and tests planned for M10 | `RUN …`, `--section {all,robustness}`, `--out` |
+| `report` | E3 per-day metrics and P1/P3 gaps; A2 matched augmentation comparison; full tables A–H and tests planned for M10 | `RUN …`, `--section {all,robustness,augmentation}`, `--out` |
 
 ## 10. Caches
 
