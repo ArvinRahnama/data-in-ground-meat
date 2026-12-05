@@ -172,7 +172,7 @@ the fixed PSNet configuration is not tuned against the observed test results.
 
 ## M7 — Robustness and ablations (E3, E4)
 
-**Status: in progress, E3 completed 2026-12-05.** PSNet P3 completed all eight
+**Status: in progress, E3 and A5 completed 2026-12-05.** PSNet P3 completed all eight
 saved folds in `runs/20261205-073110_psnet-hsi_p3/`, with 240 predictions and
 instance-output files. All checkpoints load with the restricted tensor loader;
 fitting provenance and selected epochs pass the artifact audit. The P3 preset
@@ -185,11 +185,20 @@ reuses the completed baseline evaluations. PSNet P3 balanced accuracy is 18.33%,
 a 66.75 pp drop from P1, versus 40.42–41.25% for the baselines. See
 [Evaluation §15](05-evaluation-protocol.md#15-m7-acquisition-day-robustness-e3).
 
-Validation: 283 default tests pass, with 93% overall coverage; formatting, lint
-and strict typing pass. The report rejects incomplete or mismatched runs and
-tests the distinction between pooling held-out days and averaging day scores.
+The A5 aggregation ablation is complete in
+`runs/20261205-124308_psnet-aggregation_p1/`. All 25 P1 checkpoints were replayed
+on their held-out pixels without retraining. The mean-probability replay matches
+all 1,200 original predictions exactly. Mean probabilities, majority vote and
+mean raw logits each yield 85.08% overall balanced accuracy; their individual
+decisions and T2/T3 metrics differ. The default aggregation remains unchanged.
+See [Evaluation §16](05-evaluation-protocol.md#16-m7-aggregation-ablation-a5).
 
-**Remaining:** implement and run A1–A5, complete the ablation table, and perform
+Validation after A5: 306 default tests pass, with 93% overall coverage;
+formatting, lint and strict typing pass. Tests cover pooled day metrics,
+checkpoint provenance, replay equality, absence of retraining and raw-logit
+aggregation even when individual softmax probabilities underflow.
+
+**Remaining:** implement and run A1–A4, complete the ablation table, and perform
 S1 sensitivity using inner validation only. M7 is not complete. The conditional
 M7b ladder and full hypothesis tests remain later work; no test result changes
 the fixed configuration.

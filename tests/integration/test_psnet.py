@@ -235,6 +235,104 @@ def test_cli_psnet_complete_run(psnet_data, tmp_path):
     assert not (predictions / "metrics.json").exists()
 
 
+def test_a5_replays_checkpoints_without_training(psnet_data, tmp_path, monkeypatch):
+    reference, original = _cli_run(psnet_data, tmp_path)
+    settings = tmp_path / "a5.yaml"
+    settings.write_text("model: psnet_aggregation\nn_boot: 0\n")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("A5 must not fit or change checkpoint weights")
+
+    monkeypatch.setattr(PSNet, "fit", forbidden)
+    monkeypatch.setattr(PSNet, "save", forbidden)
+    assert (
+        main(
+            [
+                "--paths",
+                str(tmp_path / "paths.yaml"),
+                "evaluate",
+                "--config",
+                str(settings),
+                "--protocol",
+                "p1",
+                "--device",
+                "cpu",
+                "--reference-run",
+                str(reference),
+            ]
+        )
+        == 0
+    )
+    output = next((tmp_path / "runs").glob("*_psnet-aggregation_p1"))
+    assert (output / "DONE").exists()
+    checks = json.loads((output / "replay_checks.json").read_text())
+    assert len(checks["folds"]) == 2
+    assert max(f["max_absolute_mean_replay_difference"] for f in checks["folds"]) < 1e-6
+    for method in ("mean", "vote", "logit"):
+        table = pd.read_csv(output / method / "predictions.csv")
+        assert len(table) == len(original)
+        assert table.n_instances.tolist() == original.n_instances.tolist()
+        assert set(table.code) == set(original.code)
+    mean = pd.read_csv(output / "mean" / "predictions.csv")
+    np.testing.assert_allclose(mean.p_C, original.p_C, rtol=0, atol=1e-7)
+    report = (output / "ablation_report.md").read_text(encoding="utf-8")
+    assert "one animal" in report
+    assert "no retraining" in report
+
+
+@pytest.mark.parametrize(
+    "problem", ["cache", "device", "permutation", "protocol", "checkpoint", "statistics", "partial"]
+)
+def test_a5_rejects_mismatched_reference(psnet_data, tmp_path, problem):
+    reference, _ = _cli_run(psnet_data, tmp_path)
+    settings = tmp_path / "a5.yaml"
+    settings.write_text("model: psnet_aggregation\nn_boot: 0\n")
+    if problem in {"checkpoint", "statistics"}:
+        path = reference / "models" / "r0_f0.pt"
+        content = torch.load(path, weights_only=True)
+        field = "fold" if problem == "checkpoint" else "statistics_codes"
+        content["provenance"][field] = []
+        torch.save(content, path)
+    elif problem == "protocol":
+        path = reference / "predictions.csv"
+        table = pd.read_csv(path)
+        table["protocol"] = "p2"
+        table.to_csv(path, index=False)
+    else:
+        name, field, value = {
+            "cache": ("environment.json", "cache_digest", "different"),
+            "device": ("environment.json", "selected_device", "cuda"),
+            "permutation": ("config.json", "permutation_control", True),
+            "partial": ("config.json", None, None),
+        }[problem]
+        path = reference / name
+        content = json.loads(path.read_text())
+        if problem == "partial":
+            content["evaluation"]["p1"]["n_repeats"] = 2
+        else:
+            content[field] = value
+        path.write_text(json.dumps(content))
+    assert (
+        main(
+            [
+                "--paths",
+                str(tmp_path / "paths.yaml"),
+                "evaluate",
+                "--config",
+                str(settings),
+                "--protocol",
+                "p1",
+                "--device",
+                "cpu",
+                "--reference-run",
+                str(reference),
+            ]
+        )
+        == 1
+    )
+    assert not list((tmp_path / "runs").glob("*_psnet-aggregation_p1/DONE"))
+
+
 @pytest.mark.slow
 def test_cli_psnet_above_chance(psnet_data, tmp_path):
     _, predicted = _cli_run(psnet_data, tmp_path, epochs=24)

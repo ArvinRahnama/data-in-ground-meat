@@ -24,6 +24,7 @@ __all__ = [
     "ENV_DATA_ROOT",
     "ENV_RUNS_DIR",
     "PROTOCOLS",
+    "AggregationConfig",
     "AuditConfig",
     "BaselineConfig",
     "Channel",
@@ -274,6 +275,19 @@ class EvaluationConfig:
 
 
 Channel = Literal["snv", "sg1"]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class AggregationConfig:
+    """A5 replay of every aggregation rule on a completed PSNet P1 run."""
+
+    model: Literal["psnet_aggregation"] = "psnet_aggregation"
+    n_boot: int = 2000
+
+    def __post_init__(self) -> None:
+        """Reject invalid bootstrap counts before reading checkpoints."""
+        if self.n_boot < 0:
+            raise ConfigError("n_boot must be non-negative")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

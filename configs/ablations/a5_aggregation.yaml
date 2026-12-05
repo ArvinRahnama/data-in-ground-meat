@@ -1,0 +1,2 @@
+model: psnet_aggregation
+n_boot: 2000

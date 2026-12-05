@@ -392,7 +392,7 @@ rows and C/PP/SP/CP support counts. Control-only days have no T2 RMSE.
 PSNet's P3 balanced-accuracy bootstrap interval is 14.17–22.50%. Its observed
 P1-to-P3 drop exceeds every baseline's drop. These descriptive results do not
 support improved acquisition-day robustness. Formal H3 inference remains in
-the full M10 statistical report. A1–A5 ablations and inner-only S1 sensitivity
+the full M10 statistical report. A1–A4 ablations and inner-only S1 sensitivity
 are still required before M7 is complete or the M7b ladder is considered.
 
 The artifact audit checked eight folds, 240 predictions and 240 instance-output
@@ -412,6 +412,44 @@ paths = list(json.loads(manifest.read_text()).values())
 raise SystemExit(main([
     "report", *paths, "--section", "robustness", "--out", "runs/e3-review-rebuilt"
 ]))
+```
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 16. M7 aggregation ablation (A5)
+
+Completed 2026-12-05 in `runs/20261205-124308_psnet-aggregation_p1/`, using
+`configs/ablations/a5_aggregation.yaml` and the saved M6 P1 checkpoints from
+`runs/20261205-010421_psnet-hsi_p1/`. Every checkpoint predicted all of its
+held-out pixels once. The three rules used these same outputs and the same
+per-protein median levels. No fitting, model selection or checkpoint changes
+were performed.
+
+Mean-logit probabilities are softmax of the mean raw logits. Replaying the
+checkpoints avoids the information loss of taking logarithms of the stored
+float16 probabilities. Majority voting uses pixel argmax counts, with ties
+resolved in the fixed C/PP/SP/CP order.
+
+| Aggregation | P1 T1 balanced accuracy | Change from mean (pp) | P1 T2 RMSE (% w/w) | P1 T3 macro-F1 |
+|---|---:|---:|---:|---:|
+| Mean probabilities | 85.08% | 0.00 | 1.135 | 0.8701 |
+| Majority vote | 85.08% | 0.00 | 1.130 | 0.8725 |
+| Mean logits | 85.08% | 0.00 | 1.131 | 0.8667 |
+
+Each rule has 1,200 predictions across 25 folds and five repeats. The mean
+replay equals the original P1 output numerically, with maximum absolute
+difference zero. Majority vote changes 17 type decisions and mean logits
+changes 18, despite the identical overall balanced accuracy. The report
+retains all three results; these test observations do not select a new default.
+
+The output contains per-rule predictions and bootstrap metrics, saved folds,
+the reference configuration, device/data provenance, `replay_checks.json`,
+`ablation_summary.csv`, `ablation_report.md` and `DONE`. The balanced-accuracy
+intervals are 82.08–87.92% (mean), 82.08–88.00% (vote) and 82.08–88.08% (logits).
+A1–A4 and inner-only S1 remain before M7 is complete.
+
+```bash
+python -m data_in_beef evaluate --config configs/ablations/a5_aggregation.yaml --protocol p1 --reference-run runs/20261205-010421_psnet-hsi_p1 --device cuda
 ```
 
 > All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

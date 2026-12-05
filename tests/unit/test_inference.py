@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from data_in_beef.inference import aggregate, aggregate_outputs
+from data_in_beef.inference import aggregate, aggregate_outputs, aggregate_variants
 from data_in_beef.models.base import InstanceOutputs, PattyPredictions
 
 
@@ -62,3 +62,51 @@ def test_aggregate_outputs_and_concat() -> None:
     assert list(predictions.n_instances) == [4, 2]
     both = PattyPredictions.concat([predictions, predictions])
     assert both.type_proba.shape == (4, 4)
+
+
+def test_raw_logit_aggregation_survives_softmax_underflow():
+    logits = np.array([[1000.0, 0.0, 0.0, 0.0], [-1000.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+    probabilities = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1 / 3, 1 / 3, 1 / 3]], dtype=np.float32)
+    levels = np.array([[0.0, 2.0, 4.0], [2.0, 4.0, 6.0]], dtype=np.float32)
+    variants = aggregate_variants(
+        ("a",), np.array([2], dtype=np.int32), probabilities, levels, logits
+    )
+    np.testing.assert_allclose(variants["logit"].type_proba, [[0.25] * 4])
+    np.testing.assert_allclose(variants["vote"].type_proba, [[0.5, 0.5, 0.0, 0.0]])
+    assert variants["vote"].decisions().pred_type.iloc[0] == "C"
+    for prediction in variants.values():
+        np.testing.assert_allclose(prediction.level_by_protein, [[1.0, 3.0, 5.0]])
+    shifted, _ = aggregate(
+        probabilities, levels, "logit", type_logits=logits + np.array([[100.0], [-700.0]])
+    )
+    np.testing.assert_allclose(shifted, [0.25] * 4)
+
+
+@pytest.mark.parametrize(
+    "problem", ["counts", "shape", "nan", "logit_shape", "logit_nan", "logit_count"]
+)
+def test_reject_invalid_aggregation_arrays(problem):
+    p = np.full((2, 4), 0.25, dtype=np.float32)
+    levels = np.zeros((2, 3), dtype=np.float32)
+    logits = np.zeros_like(p)
+    counts = np.array([2], dtype=np.int32)
+
+    def invoke():
+        if problem == "counts":
+            aggregate_variants(("a",), counts * 0, p, levels, logits)
+        elif problem == "shape":
+            aggregate_variants(("a",), counts, p[:1], levels, logits)
+        elif problem == "nan":
+            aggregate_variants(("a",), counts, p, levels + np.nan, logits)
+        elif problem == "logit_count":
+            aggregate_outputs([InstanceOutputs("a", p, levels)], "logit", type_logits=[])
+        else:
+            aggregate(
+                p,
+                levels,
+                "logit",
+                type_logits=logits[:1] if problem == "logit_shape" else logits + np.nan,
+            )
+
+    with pytest.raises(ValueError, match=r"counts|finite|patty"):
+        invoke()

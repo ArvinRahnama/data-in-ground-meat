@@ -138,7 +138,7 @@ graph TD
   - `utils` imports `errors` and the root;
   - `errors` imports nothing.
 - Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
-- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
+- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `evaluation.ablation_reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
 - `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation` and `utils.seeding` (which seeds torch). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
 
 ## 5. Core types and interfaces
@@ -348,6 +348,18 @@ within-model configurations (excluding the protocol allowlist). P3 requires one
 held-out day per fold with that day absent from fitting and validation. Overall
 P3 metrics pool predictions; per-day metrics include class support. Outputs
 include CSV tables, a source-run manifest, Markdown and a final `DONE` marker.
+
+A5 uses `evaluate --config configs/ablations/a5_aggregation.yaml --protocol p1
+--reference-run RUN --device DEVICE`. It restores each P1 checkpoint and predicts
+all held-out pixels once. `inference.aggregate_variants` applies mean probabilities,
+majority vote and softmax of mean raw logits to those same outputs. Raw logits
+avoid the rounding and probability-floor errors of saved float16 probabilities.
+`evaluation.ablation_reporting` writes the three prediction/metric tables and
+the comparison. Mean replay must match the reference's identities, metadata and
+categorical decisions exactly, with numerical differences within 1e-6 absolute
+plus relative tolerance. Dataset, folds, configuration, statistics provenance,
+wavelengths and device type are checked before accepting a replay. No fitting,
+checkpoint modification or test-based choice of aggregation occurs.
 
 ## 8. Data flow
 

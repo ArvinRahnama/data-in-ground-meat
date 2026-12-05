@@ -112,13 +112,24 @@ class PSNet:
 
     def raw_outputs(self, spectra: NDArray[np.float32]) -> tuple[NDArray[np.float32], ...]:
         """Predict all rows of (instances, bands) float32 raw reflectance in batches."""
+        probabilities, levels, _ = self.raw_outputs_with_logits(spectra)
+        return probabilities, levels
+
+    def raw_outputs_with_logits(
+        self, spectra: NDArray[np.float32]
+    ) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
+        """Return probabilities (n,4), levels (n,3) and logits (n,4), all float32.
+
+        Reflectance has shape (n, fitted bands). Levels are % w/w; logits are
+        retained before softmax for the exact mean-logit aggregation ablation.
+        """
         module = self.fitted_module()
         if spectra.ndim != 2 or spectra.shape[1] != len(self.wavelengths_nm):  # noqa: PLR2004
             raise ValueError("spectra must have shape (instances, fitted bands)")
         if len(spectra) == 0 or not np.isfinite(spectra).all():
             raise ValueError("prediction spectra must be non-empty and finite")
         module.eval()
-        probabilities, levels = [], []
+        probabilities, levels, raw_logits = [], [], []
         with torch.inference_mode():
             for start in range(0, len(spectra), self.config.training.batch_size):
                 batch = torch.from_numpy(spectra[start : start + self.config.training.batch_size])
@@ -133,7 +144,8 @@ class PSNet:
                     logits, predicted = module(batch)
                 probabilities.append(logits.float().softmax(dim=-1).cpu().numpy())
                 levels.append(predicted.float().cpu().numpy())
-        return np.concatenate(probabilities), np.concatenate(levels)
+                raw_logits.append(logits.float().cpu().numpy())
+        return np.concatenate(probabilities), np.concatenate(levels), np.concatenate(raw_logits)
 
     def predict_arrays(self, arrays: Mapping[str, NDArray[np.float32]]) -> PattyPredictions:
         """Aggregate all supplied raw rows: mean probabilities, median per-protein levels."""

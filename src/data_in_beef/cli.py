@@ -17,6 +17,7 @@ from pathlib import Path
 
 from data_in_beef import __version__
 from data_in_beef.config import (
+    AggregationConfig,
     AuditConfig,
     BaselineConfig,
     PathsConfig,
@@ -178,6 +179,9 @@ def _evaluate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--device", choices=DEVICES, default="auto", help="compute device (default: auto)"
     )
+    parser.add_argument(
+        "--reference-run", type=Path, help="completed PSNet P1 run for aggregation ablation A5"
+    )
 
 
 def _handle_evaluate(args: argparse.Namespace) -> int:
@@ -185,6 +189,10 @@ def _handle_evaluate(args: argparse.Namespace) -> int:
     from data_in_beef.experiments.baselines import run_baselines  # noqa: PLC0415
 
     raw = read_yaml(args.config)
+    if raw.get("model") == "psnet_aggregation":
+        return _handle_aggregation(args, raw)
+    if args.reference_run is not None:
+        raise DataInBeefError("--reference-run is only valid for the A5 aggregation configuration")
     if raw.get("model") == "psnet":
         from data_in_beef.experiments.psnet import run_psnet  # noqa: PLC0415
 
@@ -213,6 +221,23 @@ def _handle_evaluate(args: argparse.Namespace) -> int:
     )
     for run in runs:
         print(f"evaluation: {run}")
+    return EXIT_OK
+
+
+def _handle_aggregation(args: argparse.Namespace, raw: dict[str, object]) -> int:
+    """Replay the three A5 aggregation rules on a complete P1 reference."""
+    from data_in_beef.experiments.aggregation import run_aggregation  # noqa: PLC0415
+
+    if (
+        args.reference_run is None
+        or args.protocol != "p1"
+        or args.permutation_control
+        or args.repeats is not None
+    ):
+        raise DataInBeefError("A5 requires --reference-run, P1, and all unpermuted repeats")
+    config = from_mapping(AggregationConfig, raw, where=str(args.config))
+    run = run_aggregation(_paths(args), config, args.reference_run, device=args.device)
+    print(f"aggregation ablation: {run}")
     return EXIT_OK
 
 
