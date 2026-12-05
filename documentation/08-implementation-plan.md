@@ -172,7 +172,7 @@ the fixed PSNet configuration is not tuned against the observed test results.
 
 ## M7 — Robustness and ablations (E3, E4)
 
-**Status: in progress, E3, A2 and A5 completed 2026-12-05.** PSNet P3 completed all eight
+**Status: in progress, E3, A2, A3 and A5 completed.** PSNet P3 completed all eight
 saved folds in `runs/20261205-073110_psnet-hsi_p3/`, with 240 predictions and
 instance-output files. All checkpoints load with the restricted tensor loader;
 fitting provenance and selected epochs pass the artifact audit. The P3 preset
@@ -211,16 +211,25 @@ Validation after A2: 325 default tests pass, with 93% overall coverage;
 formatting, lint and strict typing pass. The new tests verify the augmentation
 switch and reject unmatched configurations, folds, data, seeds and provenance.
 
-A3 implementation is ready: `a3_snv_only.yaml` and `a3_sg1_only.yaml` under
+A3 is complete: `a3_snv_only.yaml` and `a3_sg1_only.yaml` under
 `configs/ablations/` alter only the input channel and protocol allowlist. The
 network stem and fitted statistics support one channel; both variants pass
 synthetic fitting and checkpoint round-trip tests. The two-channel architecture
-and existing checkpoints remain compatible. Full P1 evaluations and the A3
-comparison remain to be completed; no A3 performance result is claimed yet.
-Validation: 334 default tests pass with 93% overall coverage; formatting, lint
-and strict typing pass. An existing two-channel P1 checkpoint loads successfully.
+and existing checkpoints remain compatible. SNV-only completed in
+`runs/20261205-174009_psnet-hsi_p1/`; SG1-only completed in
+`runs/20261205-180720_psnet-hsi_p1/`. Both contain all 25 P1 folds and 1,200
+predictions/instance files. All 50 checkpoints contain finite tensors, with
+retained-channel statistics identical to the reference. The matched report is
+`runs/a3-channel-review/ablation_report.md`: balanced accuracy is 83.00% for
+SNV-only and 84.25% for SG1-only, versus 85.08% for the primary model. These
+descriptive results do not change the default. See
+[Evaluation §18](05-evaluation-protocol.md#18-m7-single-channel-ablation-a3).
 
-**Remaining:** evaluate A3, implement and run A1 and A4, complete the ablation table, and perform
+Validation after the A3 report: 339 default tests pass, with 93% overall
+coverage; formatting, lint and strict typing pass. Reporting tests reject
+missing variants and changes to non-channel settings or fitting provenance.
+
+**Remaining:** implement and run A1 and A4, complete the ablation table, and perform
 S1 sensitivity using inner validation only. M7 is not complete. The conditional
 M7b ladder and full hypothesis tests remain later work; no test result changes
 the fixed configuration.

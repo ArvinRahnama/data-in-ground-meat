@@ -493,3 +493,43 @@ python -m data_in_beef report --section augmentation --out runs/a2-review-rebuil
 A1, A3, A4 and inner-only S1 sensitivity remain before M7 is complete.
 
 > All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+
+## 18. M7 single-channel ablation (A3)
+
+Both P1 evaluations completed on 2026-12-05: SNV-only in
+`runs/20261205-174009_psnet-hsi_p1/`, SG1-only in
+`runs/20261205-180720_psnet-hsi_p1/`. Each contains 25 folds and 1,200 predictions.
+The matched comparison with the primary two-channel P1 run is
+`runs/a3-channel-review/ablation_report.md`.
+
+Only channel selection and the protocol allowlist differ from the primary
+configuration. SG1 remains the first derivative of the SNV spectrum. All other
+layers and training settings are fixed; reducing the stem to one input channel
+removes 224 weights (107,655 parameters instead of 107,879).
+
+| Variant | P1 T1 balanced accuracy | Change from reference (pp) | P1 T2 RMSE (% w/w) | P1 T3 macro-F1 |
+|---|---:|---:|---:|---:|
+| Reference, both channels | 85.08% | 0.00 | 1.135 | 0.8701 |
+| SNV only | 83.00% | -2.08 | 1.271 | 0.8382 |
+| SG1 only | 84.25% | -0.83 | 1.245 | 0.8631 |
+
+Scores pool held-out predictions within each repeat and average five repeats.
+Balanced-accuracy bootstrap intervals are 80.00-85.83% for SNV-only and
+81.42-87.08% for SG1-only. The report retains paired per-repeat changes and
+all three results. These descriptive comparisons do not select a new default;
+the primary method continues to use both channels.
+
+The report validates matching configurations, data, device, folds, prediction
+metadata, seeds, statistics provenance and fixed validation subsets. The artifact
+audit checked 50 folds and 2,400 prediction/instance-output files across the two
+variants. All 50 checkpoints contain finite tensors; their retained-channel
+means and scales equal the corresponding reference statistics exactly.
+
+```bash
+python -m data_in_beef report --section channels --out runs/a3-review-rebuilt runs/20261205-010421_psnet-hsi_p1 runs/20261205-174009_psnet-hsi_p1 runs/20261205-180720_psnet-hsi_p1
+```
+
+A1, A4 and inner-only S1 sensitivity remain before M7 is complete.
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

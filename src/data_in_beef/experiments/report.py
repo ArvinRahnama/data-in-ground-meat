@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from data_in_beef.evaluation.ablation_reporting import write_augmentation_report
+from data_in_beef.evaluation.ablation_reporting import (
+    write_augmentation_report,
+    write_channel_report,
+)
 from data_in_beef.evaluation.robustness_reporting import write_robustness_report
 
 
@@ -17,3 +20,8 @@ def run_robustness_report(paths: Sequence[Path], destination: Path) -> None:
 def run_augmentation_report(paths: Sequence[Path], destination: Path) -> None:
     """Produce the A2 comparison from matched reference and unaugmented P1 runs."""
     write_augmentation_report(paths, destination)
+
+
+def run_channel_report(paths: Sequence[Path], destination: Path) -> None:
+    """Produce the A3 comparison from three matched completed P1 runs."""
+    write_channel_report(paths, destination)

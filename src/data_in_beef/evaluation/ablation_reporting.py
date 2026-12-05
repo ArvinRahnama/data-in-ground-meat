@@ -1,4 +1,4 @@
-"""A2 augmentation comparisons and A5 aggregation replay checks."""
+"""Matched A2/A3 training comparisons and A5 aggregation replay checks."""
 
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ def write_aggregation_report(
 def _training_run(path: Path) -> dict[str, Any]:
     snapshot = read_run_json(path, "config.json")
     if snapshot.pop("permutation_control", None) is not False or snapshot.get("model") != "psnet":
-        raise ConfigError("A2 requires unpermuted PSNet runs")
+        raise ConfigError("Training ablation requires unpermuted PSNet runs")
     config = from_mapping(PSNetConfig, snapshot)
     splits = read_run_json(path, "splits.json")
     environment = read_run_json(path, "environment.json")
@@ -127,26 +127,28 @@ def _training_run(path: Path) -> dict[str, Any]:
         for f in range(config.evaluation.p1.n_splits)
     }
     if set(rows.protocol) != {"p1"} or any(f["protocol"] != "p1" for f in splits["folds"]):
-        raise ConfigError("A2 requires P1 evaluations")
+        raise ConfigError("Training ablation requires P1 evaluations")
     if (
         len(splits["folds"]) != len(identities)
         or {(f["repeat"], f["fold"]) for f in splits["folds"]} != identities
     ):
-        raise ConfigError("A2 requires every configured P1 fold")
+        raise ConfigError("Training ablation requires every configured P1 fold")
     if (
         len(rows) != len(expected)
         or set(rows[["repeat", "fold", "code"]].itertuples(index=False, name=None)) != expected
     ):
-        raise ConfigError("A2 prediction rows differ from saved folds")
+        raise ConfigError("Training ablation prediction rows differ from saved folds")
     if (
         rows.duplicated(["repeat", "code"]).any()
         or not np.isfinite(rows[_VALUES].to_numpy(dtype=float)).all()
     ):
-        raise ConfigError("A2 predictions must be finite and unique within each repeat")
+        raise ConfigError(
+            "Training ablation predictions must be finite and unique within each repeat"
+        )
     if any(
         not environment.get(key) for key in ("cache_digest", "catalog_digest", "selected_device")
     ):
-        raise ConfigError("A2 run is missing data/device provenance")
+        raise ConfigError("Training ablation run is missing data/device provenance")
     return {
         "path": path,
         "config": config,
@@ -172,19 +174,24 @@ def _augmentation_pair(paths: Sequence[Path]) -> tuple[dict[str, Any], dict[str,
     )
     if normalized != bc:
         raise ConfigError("A2 may change only augmentation and the protocol allowlist")
+    _validate_matched_training(base, variant, "A2")
+    return base, variant
+
+
+def _validate_matched_training(base: dict[str, Any], variant: dict[str, Any], label: str) -> None:
     if base["splits"] != variant["splits"]:
-        raise ConfigError("A2 saved folds differ")
+        raise ConfigError(f"{label} saved folds differ")
     if any(
         base["environment"][key] != variant["environment"][key]
         for key in ("cache_digest", "catalog_digest", "selected_device")
     ):
-        raise ConfigError("A2 data or device differs")
+        raise ConfigError(f"{label} data or device differs")
     metadata = [*_KEYS, "cell", "day", "true_type", "true_level", "true_compliance", "n_instances"]
     if not np.array_equal(
         base["rows"][metadata].to_numpy(dtype=object),
         variant["rows"][metadata].to_numpy(dtype=object),
     ):
-        raise ConfigError("A2 prediction metadata differs")
+        raise ConfigError(f"{label} prediction metadata differs")
     for fold in base["splits"]["folds"]:
         key = f"p1-r{fold['repeat']}-f{fold['fold']}"
         a, b = [read_run_json(run["path"], f"fit_details/{key}.json") for run in (base, variant)]
@@ -195,8 +202,7 @@ def _augmentation_pair(paths: Sequence[Path]) -> tuple[dict[str, Any], dict[str,
             a.get(name) != b.get(name) or name not in a
             for name in ("seed", "statistics_pixels", "validation_indices", "precision")
         ):
-            raise ConfigError(f"{key}: A2 seeds, statistics or validation subsets differ")
-    return base, variant
+            raise ConfigError(f"{key}: {label} seeds, statistics or validation subsets differ")
 
 
 def write_augmentation_report(paths: Sequence[Path], destination: Path) -> pd.DataFrame:
@@ -256,6 +262,85 @@ def write_augmentation_report(paths: Sequence[Path], destination: Path) -> pd.Da
             "Metrics pool held-out predictions within each P1 repeat, then average repeats. "
             "The paired-repeat CSV records changes; uncertainty intervals remain in the "
             "source runs. These are descriptive results and do not select a new default.",
+            "",
+            AUDIT_CAVEAT,
+            "",
+        ]
+    )
+    run.write_text("ablation_report.md", "\n".join(lines))
+    run.mark_done()
+    return summary
+
+
+def write_channel_report(paths: Sequence[Path], destination: Path) -> pd.DataFrame:
+    """Compare the primary two-channel P1 run with both predeclared A3 variants.
+
+    Only the selected channel and protocol allowlist may differ. All three
+    results are retained; test scores do not select a new default.
+    """
+    if len(paths) != 3:  # noqa: PLR2004 - primary, SNV-only and SG1-only
+        raise ConfigError("A3 requires reference, SNV-only and SG1-only runs")
+    records = [_training_run(path) for path in paths]
+    keyed = {record["config"].preprocess.channels: record for record in records}
+    if set(keyed) != {("snv", "sg1"), ("snv",), ("sg1",)}:
+        raise ConfigError("A3 requires distinct two-channel, SNV-only and SG1-only runs")
+    base = keyed[("snv", "sg1")]
+    bc = base["config"]
+    for channel in ("snv", "sg1"):
+        variant = keyed[(channel,)]
+        vc = variant["config"]
+        normalized = replace(
+            vc,
+            preprocess=replace(vc.preprocess, channels=bc.preprocess.channels),
+            evaluation=replace(vc.evaluation, protocols=bc.evaluation.protocols),
+        )
+        if normalized != bc:
+            raise ConfigError("A3 may change only input channels and the protocol allowlist")
+        _validate_matched_training(base, variant, "A3")
+    ordered = {"reference": base, "snv_only": keyed[("snv",)], "sg1_only": keyed[("sg1",)]}
+    frames = {
+        name: pd.DataFrame(
+            {int(r): compute_metrics(g) for r, g in record["rows"].groupby("repeat")}
+        ).T
+        for name, record in ordered.items()
+    }
+    summary = pd.DataFrame(
+        [{"variant": name, **frame.mean().to_dict()} for name, frame in frames.items()]
+    )
+    baseline = float(frames["reference"].t1_balanced_accuracy.mean())
+    summary["balanced_accuracy_change_pp"] = 100 * (summary.t1_balanced_accuracy - baseline)
+    run = RunWriter(destination)
+    run.write_csv("ablation_summary.csv", summary)
+    run.write_json(
+        "run_manifest.json", {name: str(record["path"]) for name, record in ordered.items()}
+    )
+    for name, frame in frames.items():
+        frame.index.name = "repeat"
+        run.write_csv(f"{name}_repeat_metrics.csv", frame.reset_index())
+        if name != "reference":
+            delta = frame[list(HEADLINE_METRICS)] - frames["reference"][list(HEADLINE_METRICS)]
+            run.write_csv(f"{name}_paired_changes.csv", delta.reset_index())
+    lines = [
+        "# A3 input-channel ablation",
+        "",
+        "All runs share data, saved P1 folds, seeds, validation subsets and non-channel "
+        "settings. SG1 is the first derivative of the SNV spectrum. The single-channel "
+        "stem has 224 fewer weights; every other layer stays fixed.",
+        "",
+        "| Variant | T1 balanced accuracy | Change (pp) | T2 RMSE (% w/w) | T3 macro-F1 |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for row in summary.itertuples():
+        lines.append(
+            f"| {row.variant} | {row.t1_balanced_accuracy:.2%} | "
+            f"{row.balanced_accuracy_change_pp:+.2f} | {row.t2_rmse:.3f} | {row.t3_macro_f1:.4f} |"
+        )
+    lines.extend(
+        [
+            "",
+            "P1 metrics pool held-out predictions within each repeat and average repeats. "
+            "Paired changes are descriptive; uncertainty intervals remain in the source runs. "
+            "These test results do not select a new default.",
             "",
             AUDIT_CAVEAT,
             "",

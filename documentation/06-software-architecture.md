@@ -368,6 +368,10 @@ while every other layer and training setting stays fixed. Single-channel models
 have 107,655 parameters versus 107,879 for the primary two-channel model.
 Checkpoints retain their channel configuration and fitted statistics, so both
 variants and existing two-channel checkpoints use the same restricted loader.
+`report --section channels` requires all three completed P1 runs, matching their
+data, device, folds, prediction metadata, seeds and validation subsets. It permits
+only channel selection and the protocol allowlist to differ, and retains both
+variants with paired per-repeat changes instead of choosing a test-score winner.
 
 A2 uses `configs/ablations/a2_no_augmentation.yaml` with the ordinary PSNet
 evaluation loop. `training.augment: false` disables both sampler binning and
@@ -411,7 +415,7 @@ flowchart LR
 | `importance` | Band importance for a run | `--run` |
 | `maps` | Chemical maps from a run's instance outputs | `--run`, `--codes` |
 | `fuse` | Late fusion (E8) or stacking (R4) of two completed runs with identical splits → a new run directory | `RUN_A RUN_B`, `--weights {equal,inner}` |
-| `report` | E3 per-day metrics and P1/P3 gaps; A2 matched augmentation comparison; full tables A–H and tests planned for M10 | `RUN …`, `--section {all,robustness,augmentation}`, `--out` |
+| `report` | E3 robustness, A2 augmentation and A3 channel comparisons; full tables A–H and tests planned for M10 | `RUN …`, `--section {all,robustness,augmentation,channels}`, `--out` |
 
 ## 10. Caches
 

@@ -314,9 +314,9 @@ def _report_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--section",
-        choices=("all", "robustness", "augmentation"),
+        choices=("all", "robustness", "augmentation", "channels"),
         default="all",
-        help="robustness: E3; augmentation: A2; all: full report (M10)",
+        help="robustness: E3; augmentation: A2; channels: A3; all: full report (M10)",
     )
     parser.add_argument(
         "--out",
@@ -336,11 +336,14 @@ def _handle_report(args: argparse.Namespace) -> int:
         return EXIT_FAILURE
     from data_in_beef.experiments.report import (  # noqa: PLC0415
         run_augmentation_report,
+        run_channel_report,
         run_robustness_report,
     )
 
     if args.section == "augmentation":
         run_augmentation_report(args.runs, args.out)
+    elif args.section == "channels":
+        run_channel_report(args.runs, args.out)
     else:
         run_robustness_report(args.runs, args.out)
     print(f"{args.section.capitalize()} report: {args.out}")

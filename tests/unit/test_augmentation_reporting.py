@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -17,7 +18,10 @@ from data_in_beef.config import (
     read_yaml,
 )
 from data_in_beef.errors import ConfigError
-from data_in_beef.evaluation.ablation_reporting import write_augmentation_report
+from data_in_beef.evaluation.ablation_reporting import (
+    write_augmentation_report,
+    write_channel_report,
+)
 from data_in_beef.utils.runs import RunWriter
 
 
@@ -183,4 +187,67 @@ def test_reject_unmatched_a2_runs(pair, tmp_path, problem):
         target.write_text(json.dumps(content))
     with pytest.raises(ConfigError):
         write_augmentation_report(pair, tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()
+
+
+@pytest.fixture
+def channel_runs(pair, tmp_path):
+    third = tmp_path / "sg1"
+    shutil.copytree(pair[1], third)
+    paths = [*pair, third]
+    for path, channel in zip(paths[1:], ("snv", "sg1"), strict=True):
+        target = path / "config.json"
+        config = json.loads(target.read_text())
+        config["training"]["augment"] = True
+        config["preprocess"]["channels"] = [channel]
+        target.write_text(json.dumps(config))
+    return paths
+
+
+def test_channel_report_keeps_both_variants_and_paired_changes(channel_runs, tmp_path):
+    dest = tmp_path / "report"
+    summary = write_channel_report(channel_runs[::-1], dest)
+    assert summary.variant.tolist() == ["reference", "snv_only", "sg1_only"]
+    assert summary.balanced_accuracy_change_pp.tolist() == pytest.approx([0, -25, -25])
+    for name in ("snv_only", "sg1_only"):
+        changes = pd.read_csv(dest / f"{name}_paired_changes.csv")
+        assert changes["repeat"].tolist() == [0, 1]
+        assert changes.t1_balanced_accuracy.tolist() == pytest.approx([-0.25, -0.25])
+    report = (dest / "ablation_report.md").read_text()
+    assert "one animal" in report
+    assert "do not select a new default" in report
+    assert (
+        main(
+            [
+                "report",
+                *map(str, channel_runs),
+                "--section",
+                "channels",
+                "--out",
+                str(tmp_path / "cli"),
+            ]
+        )
+        == 0
+    )
+    with pytest.raises(FileExistsError):
+        write_channel_report(channel_runs, dest)
+
+
+@pytest.mark.parametrize("problem", ["missing", "duplicate", "config", "provenance"])
+def test_channel_report_rejects_unpaired_comparisons(channel_runs, tmp_path, problem):
+    if problem == "missing":
+        channel_runs = channel_runs[:-1]
+    elif problem == "duplicate":
+        channel_runs[-1] = channel_runs[1]
+    else:
+        name, key, value = {
+            "config": ("config.json", "n_boot", 10),
+            "provenance": ("fit_details/p1-r0-f0.json", "seed", 99),
+        }[problem]
+        path = channel_runs[-1] / name
+        data = json.loads(path.read_text())
+        data[key] = value
+        path.write_text(json.dumps(data))
+    with pytest.raises(ConfigError, match="A3"):
+        write_channel_report(channel_runs, tmp_path / "invalid")
     assert not (tmp_path / "invalid").exists()

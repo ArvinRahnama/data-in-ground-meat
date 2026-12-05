@@ -2,7 +2,7 @@
 
 This project detects and classifies plant proteins (pea, soybean, chickpea) added to beef patties, using near-infrared (NIR) hyperspectral images.
 
-> **Status:** M0–M6 are complete: baselines and the confound audit, PSNet P1/P2 evaluations, permutation controls, and final-model fitting/prediction. M7 is underway: leave-one-day-out evaluation, A2 augmentation and A5 aggregation are complete; A1, A3, A4 and sensitivity remain. The full statistical report remains planned for M10. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
+> **Status:** M0–M6 are complete: baselines and the confound audit, PSNet P1/P2 evaluations, permutation controls, and final-model fitting/prediction. M7 is underway: leave-one-day-out evaluation, A2 augmentation, A3 channels and A5 aggregation are complete; A1, A4 and sensitivity remain. The full statistical report remains planned for M10. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
 
 ## What the system will do
 
@@ -138,8 +138,12 @@ python -m data_in_beef evaluate --config configs/ablations/a3_snv_only.yaml --pr
 python -m data_in_beef evaluate --config configs/ablations/a3_sg1_only.yaml --protocol p1 --device cuda
 ```
 
-These keep the fixed training settings and saved folds. Their full evaluation
-and comparison are pending; the primary model continues to use both channels.
+These keep the fixed training settings and saved folds. Both full P1 evaluations
+are complete; the comparison is `runs/a3-channel-review/ablation_report.md`.
+Use `report --section channels --out runs/<new-review> <reference-p1> <snv-p1>
+<sg1-p1>` on one line to regenerate it. The primary model continues to use both
+channels. [Evaluation §18](documentation/05-evaluation-protocol.md#18-m7-single-channel-ablation-a3)
+records the results and limitations.
 
 The M6 review is `runs/20261205-072000_psnet-review_m6/psnet_report.md`;
 [Evaluation §14](documentation/05-evaluation-protocol.md#14-m6-psnet-results)
