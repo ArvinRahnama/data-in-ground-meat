@@ -1,12 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
 import pytest
 
-from data_in_beef.config import PathsConfig, from_mapping, load_paths, read_yaml
+from data_in_beef.config import (
+    PathsConfig,
+    PreprocessConfig,
+    PSNetConfig,
+    from_mapping,
+    load_paths,
+    read_yaml,
+)
 from data_in_beef.errors import ConfigError
 
 
@@ -93,3 +100,25 @@ def test_repository_paths_file_loads() -> None:
     repo_paths = Path(__file__).resolve().parents[2] / "configs" / "paths.yaml"
     paths = load_paths(repo_paths, environ={})
     assert paths.data_root.name == "Burger-Dataset"
+
+
+@pytest.mark.parametrize("channel", ["snv", "sg1"])
+def test_a3_presets_change_only_channels_and_protocols(channel):
+    base = from_mapping(PSNetConfig, read_yaml(Path("configs/psnet_hsi.yaml")))
+    config = from_mapping(PSNetConfig, read_yaml(Path(f"configs/ablations/a3_{channel}_only.yaml")))
+    assert config.preprocess.channels == (channel,)
+    assert config.evaluation.protocols == ("p1",)
+    assert (
+        replace(
+            config,
+            preprocess=replace(config.preprocess, channels=base.preprocess.channels),
+            evaluation=base.evaluation,
+        )
+        == base
+    )
+
+
+@pytest.mark.parametrize("channels", [(), ("snv", "snv"), ("sg1", "snv"), ("invalid",)])
+def test_psnet_rejects_unsupported_channel_combinations(channels):
+    with pytest.raises(ConfigError, match="channels"):
+        PSNetConfig(preprocess=PreprocessConfig(channels=channels))

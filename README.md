@@ -131,6 +131,16 @@ The report checks matching folds, data, seeds, validation subsets and all
 non-augmentation settings. [Evaluation §17](documentation/05-evaluation-protocol.md#17-m7-no-augmentation-ablation-a2)
 records the completed comparison.
 
+The A3 single-channel presets are also implemented. Run their P1 evaluations with:
+
+```bash
+python -m data_in_beef evaluate --config configs/ablations/a3_snv_only.yaml --protocol p1 --device cuda
+python -m data_in_beef evaluate --config configs/ablations/a3_sg1_only.yaml --protocol p1 --device cuda
+```
+
+These keep the fixed training settings and saved folds. Their full evaluation
+and comparison are pending; the primary model continues to use both channels.
+
 The M6 review is `runs/20261205-072000_psnet-review_m6/psnet_report.md`;
 [Evaluation §14](documentation/05-evaluation-protocol.md#14-m6-psnet-results)
 records the results and limitations. The final model is

@@ -50,7 +50,7 @@ class SpectralNetwork(nn.Module):
         self.builder = ChannelBuilder(mean.shape[-1], p.channels, p.sg_window, p.sg_polyorder)
         self.register_buffer("mean", mean.float())
         self.register_buffer("scale", scale.float())
-        self.network = PSNetNetwork(config.training.dropout)
+        self.network = PSNetNetwork(config.training.dropout, in_channels=len(p.channels))
 
     def forward(self, spectra: Tensor) -> tuple[Tensor, Tensor]:
         """Map (batch, bands) reflectance to (batch, 4) logits and (batch, 3) % levels."""
@@ -85,10 +85,10 @@ class PSNet:
     def initialise(
         self, source: InstanceSource, mean: NDArray[np.float32], scale: NDArray[np.float32]
     ) -> None:
-        """Initialise a network with fitted (2, bands) channel means and positive scales."""
-        expected = (2, len(source.wavelengths_nm))
+        """Initialise with fitted (n_channels, bands) means and positive scales."""
+        expected = (len(self.config.preprocess.channels), len(source.wavelengths_nm))
         if mean.shape != expected or scale.shape != expected or not np.all(scale > 0):
-            raise ValueError("channel statistics must have shape (2, bands) and positive scales")
+            raise ValueError(f"channel statistics must have shape {expected} and positive scales")
         if not np.isfinite(mean).all() or not np.isfinite(scale).all():
             raise ValueError("channel statistics must be finite")
         self.wavelengths_nm = source.wavelengths_nm.copy()

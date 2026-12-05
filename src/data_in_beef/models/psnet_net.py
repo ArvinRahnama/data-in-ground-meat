@@ -8,7 +8,7 @@ from data_in_beef.domain import LEVEL_PROTEINS, PROTEINS
 
 __all__ = ["PSNetNetwork", "SqueezeExcitation"]
 
-_CHANNELS = 2
+_CHANNEL_COUNTS = (1, 2)
 _MIN_BANDS = 8  # Three MaxPool(2) layers must leave at least one band.
 
 
@@ -48,13 +48,18 @@ class PSNetNetwork(nn.Module):
     dropout : float, default 0.3
         Probability of dropping a pooled feature before the 64-dimensional neck.
         Initialisation consumes torch randomness; seed explicitly before construction.
+    in_channels : {1, 2}, default 2
+        Two channels for the primary model, one for either A3 ablation.
     """
 
-    def __init__(self, dropout: float = 0.3) -> None:
+    def __init__(self, dropout: float = 0.3, *, in_channels: int = 2) -> None:
         super().__init__()
         if not 0 <= dropout < 1:
             raise ValueError("dropout must be in [0, 1)")
-        self.stem = nn.Sequential(*_block(_CHANNELS, 32, 7))
+        if in_channels not in _CHANNEL_COUNTS:
+            raise ValueError("in_channels must be 1 or 2")
+        self.in_channels = in_channels
+        self.stem = nn.Sequential(*_block(in_channels, 32, 7))
         self.b1 = nn.Sequential(*_block(32, 32, 5), nn.MaxPool1d(2))
         self.b2 = nn.Sequential(*_block(32, 64, 5), nn.MaxPool1d(2))
         self.b3 = nn.Sequential(*_block(64, 128, 3), SqueezeExcitation(128), nn.MaxPool1d(2))
@@ -68,8 +73,8 @@ class PSNetNetwork(nn.Module):
 
         Parameters
         ----------
-        channels : (batch, 2, bands) floating-point tensor
-            Fold-standardised SNV and SG1 channels; at least eight bands.
+        channels : (batch, in_channels, bands) floating-point tensor
+            Fold-standardised SNV and/or SG1 channels; at least eight bands.
 
         Returns
         -------
@@ -78,8 +83,8 @@ class PSNetNetwork(nn.Module):
         level_by_protein : (batch, 3) floating-point tensor
             PP, SP, CP levels in percent w/w. Clipping belongs to patty decisions.
         """
-        if channels.ndim != 3 or channels.shape[1] != _CHANNELS:  # noqa: PLR2004 - B,C,L
-            raise ValueError("PSNet expects (batch, 2, bands) input")
+        if channels.ndim != 3 or channels.shape[1] != self.in_channels:  # noqa: PLR2004 - B,C,L
+            raise ValueError(f"PSNet expects (batch, {self.in_channels}, bands) input")
         if channels.shape[0] == 0 or channels.shape[2] < _MIN_BANDS:
             raise ValueError("PSNet needs a non-empty batch and at least eight bands")
         features: Tensor = self.b4(self.b3(self.b2(self.b1(self.stem(channels)))))

@@ -13,6 +13,7 @@ from data_in_beef.cli import main
 from data_in_beef.config import (
     EvaluationConfig,
     P1Config,
+    PreprocessConfig,
     PSNetConfig,
     SourceConfig,
     TrainingConfig,
@@ -150,6 +151,29 @@ def test_no_augmentation_disables_binning_and_spectral_transforms(psnet_data, mo
     report = model.fit(folds[0], source, cache.catalog, 13)
     assert probabilities == [0] * len(report.log)
     assert report.best_epoch >= 1
+
+
+@pytest.mark.parametrize("channel", ["snv", "sg1"])
+def test_single_channel_training_and_checkpoint(psnet_data, tmp_path, channel):
+    _, cache, config, folds = psnet_data
+    config = dataclasses.replace(config, preprocess=PreprocessConfig(channels=(channel,)))
+    source = HsiPixelSource(cache, config.source.band_start, config.source.band_stop)
+    model = PSNet(config, "cpu", train_fold)
+    report = model.fit(
+        folds[0], GuardedSource(source, folds[0].train + folds[0].val), cache.catalog, 13
+    )
+    assert report.best_epoch >= 1
+    assert model.fitted_module().mean.shape == (1, 32)
+    assert model.fitted_module().network.stem[0].weight.shape == (32, 1, 7)
+    codes = folds[0].test[:2]
+    prediction = model.predict(codes, source)
+    path = tmp_path / "single.pt"
+    model.save(path)
+    restored = PSNet.load(path, "cpu")
+    assert restored.config.preprocess.channels == (channel,)
+    replay = restored.predict(codes, source)
+    np.testing.assert_array_equal(prediction.type_proba, replay.type_proba)
+    np.testing.assert_array_equal(prediction.level_by_protein, replay.level_by_protein)
 
 
 def _cli_run(psnet_data, tmp_path, epochs=1, permutation=False):

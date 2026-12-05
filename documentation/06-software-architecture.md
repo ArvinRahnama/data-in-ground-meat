@@ -361,6 +361,14 @@ plus relative tolerance. Dataset, folds, configuration, statistics provenance,
 wavelengths and device type are checked before accepting a replay. No fitting,
 checkpoint modification or test-based choice of aggregation occurs.
 
+A3 configures `preprocess.channels` as `[snv]` or `[sg1]`. Channel construction
+and train-only standardisation retain only the selected channel; SG1 remains
+the first derivative of the SNV spectrum. The stem accepts one input channel,
+while every other layer and training setting stays fixed. Single-channel models
+have 107,655 parameters versus 107,879 for the primary two-channel model.
+Checkpoints retain their channel configuration and fitted statistics, so both
+variants and existing two-channel checkpoints use the same restricted loader.
+
 A2 uses `configs/ablations/a2_no_augmentation.yaml` with the ordinary PSNet
 evaluation loop. `training.augment: false` disables both sampler binning and
 batch-level spectral transforms. `report --section augmentation` compares two

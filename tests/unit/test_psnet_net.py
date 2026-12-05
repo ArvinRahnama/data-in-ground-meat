@@ -82,3 +82,11 @@ def test_reject_invalid_dropout(dropout):
 def test_reject_invalid_reduction():
     with pytest.raises(ValueError, match="channels"):
         SqueezeExcitation(4, reduction=8)
+
+
+def test_single_channel_changes_only_stem_parameter_count():
+    model = PSNetNetwork(in_channels=1)
+    assert sum(p.numel() for p in model.parameters()) == 107655
+    assert sum(p.numel() for p in PSNetNetwork().parameters()) == 107879
+    with pytest.raises(ValueError, match="in_channels"):
+        PSNetNetwork(in_channels=3)

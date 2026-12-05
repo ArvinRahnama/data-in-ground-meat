@@ -430,15 +430,15 @@ class PSNetConfig:
     n_boot: int = 2000
 
     def __post_init__(self) -> None:
-        """Validate the implemented HSI input contract and fixed two-channel architecture."""
+        """Validate HSI inputs and the primary or A3 single-channel configuration."""
         if self.source.kind != "hsi_pixels":
             raise ConfigError("PSNet evaluation currently requires hsi_pixels; microNIR is M9")
         if not 0 <= self.source.band_start < self.source.band_stop <= 256:  # noqa: PLR2004
             raise ConfigError("invalid HSI band range")
         n_bands = self.source.band_stop - self.source.band_start
         p = self.preprocess
-        if p.channels != ("snv", "sg1"):
-            raise ConfigError("PSNet currently requires channels [snv, sg1]")
+        if p.channels not in (("snv", "sg1"), ("snv",), ("sg1",)):
+            raise ConfigError("PSNet channels must be [snv, sg1], [snv] or [sg1]")
         if (
             n_bands < 8  # noqa: PLR2004 - three pooling stages
             or p.sg_window > n_bands

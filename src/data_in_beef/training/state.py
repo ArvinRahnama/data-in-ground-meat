@@ -24,7 +24,7 @@ def fit_standardisation(
     rng: np.random.Generator,
     limit: int = 200_000,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32], int]:
-    """Fit (2, bands) means/scales on a uniform subset of training pixels only.
+    """Fit (n_channels, bands) means/scales on a uniform subset of training pixels only.
 
     Arrays contain raw (pixels, bands) float32 reflectance by patty. Draw at most
     ``limit`` distinct pixels globally, then accumulate channel moments in float64

@@ -89,7 +89,7 @@ def test_reject_invalid_training_config(settings):
     [
         {"source": {"kind": "micronir_scans"}},
         {"source": {"band_start": 256}},
-        {"preprocess": {"channels": ["snv"]}},
+        {"preprocess": {"channels": ["snv", "snv"]}},
         {"preprocess": {"sg_window": 14}},
         {"n_boot": -1},
         {"training": {"typo": 1}},

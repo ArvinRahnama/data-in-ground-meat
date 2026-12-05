@@ -211,7 +211,16 @@ Validation after A2: 325 default tests pass, with 93% overall coverage;
 formatting, lint and strict typing pass. The new tests verify the augmentation
 switch and reject unmatched configurations, folds, data, seeds and provenance.
 
-**Remaining:** implement and run A1, A3 and A4, complete the ablation table, and perform
+A3 implementation is ready: `a3_snv_only.yaml` and `a3_sg1_only.yaml` under
+`configs/ablations/` alter only the input channel and protocol allowlist. The
+network stem and fitted statistics support one channel; both variants pass
+synthetic fitting and checkpoint round-trip tests. The two-channel architecture
+and existing checkpoints remain compatible. Full P1 evaluations and the A3
+comparison remain to be completed; no A3 performance result is claimed yet.
+Validation: 334 default tests pass with 93% overall coverage; formatting, lint
+and strict typing pass. An existing two-channel P1 checkpoint loads successfully.
+
+**Remaining:** evaluate A3, implement and run A1 and A4, complete the ablation table, and perform
 S1 sensitivity using inner validation only. M7 is not complete. The conditional
 M7b ladder and full hypothesis tests remain later work; no test result changes
 the fixed configuration.
