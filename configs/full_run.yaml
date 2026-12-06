@@ -1,0 +1,91 @@
+models:
+  psnet_hsi:
+    p1: runs/20261205-010421_psnet-hsi_p1
+    p2: runs/20261205-013549_psnet-hsi_p2
+    p3: runs/20261205-073110_psnet-hsi_p3
+  b1_hsi:
+    p1: runs/20261204-141135_b1-hsi_p1
+    p2: runs/20261204-141035_b1-hsi_p2
+    p3: runs/20261204-141145_b1-hsi_p3
+  b2_hsi:
+    p1: runs/20261204-141247_b2-hsi_p1
+    p2: runs/20261204-141107_b2-hsi_p2
+    p3: runs/20261204-141211_b2-hsi_p3
+  rh_hsi:
+    p1: runs/20261204-141359_rh-hsi_p1
+    p2: runs/20261204-141139_rh-hsi_p2
+    p3: runs/20261204-141240_rh-hsi_p3
+  psnet_micronir_mean:
+    p1: runs/20261206-033549_psnet-micronir_mean_p1
+    p2: runs/20261206-033617_psnet-micronir_mean_p2
+    p3: runs/20261206-033633_psnet-micronir_mean_p3
+  psnet_micronir:
+    p1: runs/20261206-033433_psnet-micronir_scans_p1
+    p2: runs/20261206-033514_psnet-micronir_scans_p2
+    p3: runs/20261206-033534_psnet-micronir_scans_p3
+  b1_micronir_mean:
+    p1: runs/20261205-223211_b1-micronir_mean_p1
+    p2: runs/20261205-223615_b1-micronir_mean_p2
+    p3: runs/20261205-223811_b1-micronir_mean_p3
+  b1_micronir_scans:
+    p1: runs/20261205-223942_b1-micronir_scans_p1
+    p2: runs/20261205-224709_b1-micronir_scans_p2
+    p3: runs/20261205-225016_b1-micronir_scans_p3
+  b2_micronir_mean:
+    p1: runs/20261205-223321_b2-micronir_mean_p1
+    p2: runs/20261205-223648_b2-micronir_mean_p2
+    p3: runs/20261205-223838_b2-micronir_mean_p3
+  b2_micronir_scans:
+    p1: runs/20261205-224150_b2-micronir_scans_p1
+    p2: runs/20261205-224806_b2-micronir_scans_p2
+    p3: runs/20261205-225059_b2-micronir_scans_p3
+  rh_micronir_mean:
+    p1: runs/20261205-223430_rh-micronir_mean_p1
+    p2: runs/20261205-223720_rh-micronir_mean_p2
+    p3: runs/20261205-223904_rh-micronir_mean_p3
+  rh_micronir_scans:
+    p1: runs/20261205-224357_rh-micronir_scans_p1
+    p2: runs/20261205-224859_rh-micronir_scans_p2
+    p3: runs/20261205-225145_rh-micronir_scans_p3
+  fusion_psnet_equal:
+    p1: runs/20261206-033807_fusion-equal_p1
+    p2: runs/20261206-033822_fusion-equal_p2
+    p3: runs/20261206-033834_fusion-equal_p3
+  fusion_psnet_inner:
+    p1: runs/20261206-033844_fusion-inner_p1
+    p2: runs/20261206-033900_fusion-inner_p2
+    p3: runs/20261206-033912_fusion-inner_p3
+  fusion_b1_equal:
+    p1: runs/20261206-033920_fusion-equal_p1
+    p2: runs/20261206-033936_fusion-equal_p2
+    p3: runs/20261206-033948_fusion-equal_p3
+  fusion_b1_inner:
+    p1: runs/20261206-033957_fusion-inner_p1
+    p2: runs/20261206-034013_fusion-inner_p2
+    p3: runs/20261206-034025_fusion-inner_p3
+ablations:
+  A1: runs/20261205-222513_psnet-hsi_p1
+  A2: runs/20261205-133207_psnet-hsi_p1
+  A3_snv: runs/20261205-174009_psnet-hsi_p1
+  A3_sg1: runs/20261205-180720_psnet-hsi_p1
+  A4_type: runs/20261205-222949_psnet-hsi_p1
+  A4_level: runs/20261205-225654_psnet-hsi_p1
+  A5_mean:
+    run: runs/20261205-124308_psnet-aggregation_p1
+    table: mean/predictions.csv
+  A5_vote:
+    run: runs/20261205-124308_psnet-aggregation_p1
+    table: vote/predictions.csv
+  A5_logit:
+    run: runs/20261205-124308_psnet-aggregation_p1
+    table: logit/predictions.csv
+auxiliary:
+  audit: runs/20261204-140257_audit_e0
+  maps: runs/20261205-223917_chemical-maps_e5
+  importance_b1: runs/20261205-224108_importance-b1_e5
+  importance_psnet: runs/20261205-224328_importance-psnet_e5
+  sensitivity: runs/20261205-231514_sensitivity_s1
+controls:
+  b1: runs/20261204-141220_b1-hsi-permuted_p1
+  psnet: runs/20261204-212128_psnet-hsi-permuted_p1
+r1_execution: runs/ladder-r1-execution

@@ -5,7 +5,22 @@ from dataclasses import dataclass, field
 import numpy as np
 import pytest
 
-from data_in_beef.training.sampling import sample_epoch, validation_indices
+from data_in_beef.training.sampling import sample_epoch, sample_mean_epoch, validation_indices
+
+
+def test_mean_draws_are_balanced_seeded_and_stay_within_patties(source):
+    codes = tuple(source.spectra)
+    first = sample_mean_epoch(source, codes, np.random.default_rng(42), draws=4)
+    replay = sample_mean_epoch(source, codes, np.random.default_rng(42), draws=4)
+    np.testing.assert_array_equal(first.spectra, replay.spectra)
+    for i, code in enumerate(codes):
+        rows = first.spectra[first.patty_index == i]
+        assert len(rows) == 4
+        assert np.any(np.all(rows == source.spectra[code].mean(axis=0), axis=1))
+        assert rows.min() >= source.spectra[code].min()
+        assert rows.max() <= source.spectra[code].max()
+    with pytest.raises(ValueError, match="positive"):
+        sample_mean_epoch(source, codes, np.random.default_rng(1), draws=0)
 
 
 @dataclass
@@ -99,3 +114,32 @@ def test_reject_insufficient_or_empty_pixels(source):
     source.spectra["10101"] = np.empty((0, 16), dtype=np.float32)
     with pytest.raises(ValueError, match="at least one"):
         validation_indices(source, ["10101"], np.random.default_rng(1))
+
+
+def test_explicit_replacement_fills_undersized_patties_from_their_own_spectra(source):
+    with pytest.raises(ValueError, match="at least 64"):
+        sample_epoch(source, ["10101"], np.random.default_rng(3), pixels_per_patty=64)
+    result = sample_epoch(
+        source, ["10101", "20101"], np.random.default_rng(3), pixels_per_patty=64, replace=True
+    )
+    assert result.spectra.shape == (128, 16)
+    for index, code in enumerate(["10101", "20101"]):
+        rows = result.spectra[result.patty_index == index, 0]
+        assert len(rows) == 64
+        assert rows.min() >= source.spectra[code].min()
+        assert rows.max() <= source.spectra[code].max()
+    # 32 spectra cannot fill 64 distinct anchors, so some must repeat.
+    assert len(np.unique(result.spectra[result.patty_index == 0, 0])) < 64
+
+
+def test_mean_subsets_hold_half_of_the_distinct_pixels(source):
+    # Unique powers of two make every subset mean identify its pixel count exactly.
+    source.spectra = {"10101": (2.0 ** np.arange(9, dtype=np.float32))[:, None].repeat(3, axis=1)}
+    epoch = sample_mean_epoch(source, ["10101"], np.random.default_rng(5), draws=64)
+    total = float(source.spectra["10101"][:, 0].sum())
+    full_mean = total / 9
+    subsets = [value for value in epoch.spectra[:, 0] if not np.isclose(value, full_mean)]
+    assert len(subsets) == 63
+    for value in subsets:
+        bits = round(float(value) * 5)  # ceil(9 / 2) = 5 pixels per subset
+        assert bin(bits).count("1") == 5

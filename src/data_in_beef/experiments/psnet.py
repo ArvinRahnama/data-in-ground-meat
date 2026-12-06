@@ -60,7 +60,8 @@ def run_psnet(  # noqa: PLR0913 - explicit CLI options
     if permutation_control:
         catalog, mapping = permuted_catalog(catalog, config.evaluation.base_seed)
         folds = [f for f in folds if f.repeat == 0]
-    name = "psnet-hsi" + ("-permuted" if permutation_control else "")
+    instrument = "hsi" if config.source.kind == "hsi_pixels" else config.source.kind
+    name = f"psnet-{instrument}" + ("-permuted" if permutation_control else "")
     run = RunWriter(create_run_dir(paths.runs_dir, name, protocol))
     snapshot: dict[str, Any] = {**asdict(config), "permutation_control": permutation_control}
     run.write_text("config.yaml", yaml.safe_dump(asdict(config), sort_keys=False))
@@ -77,6 +78,7 @@ def run_psnet(  # noqa: PLR0913 - explicit CLI options
             base_seed=config.evaluation.base_seed,
             config=snapshot,
             n_boot=config.n_boot,
+            task=config.training.task,
             save_models=True,
             save_instance_outputs=config.evaluation.save_instance_outputs,
             extra_environment={

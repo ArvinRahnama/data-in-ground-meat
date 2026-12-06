@@ -41,7 +41,9 @@ class EvaluationResult:
     summary: dict[str, dict[str, object]]
 
 
-def prediction_rows(predictions: PattyPredictions, fold: Fold, catalog: Catalog) -> pd.DataFrame:
+def prediction_rows(
+    predictions: PattyPredictions, fold: Fold, catalog: Catalog, task: str = "multitask"
+) -> pd.DataFrame:
     """Return the ``predictions.csv`` rows of one fold: identifiers, truth and decisions."""
     decisions = predictions.decisions()
     patties = [catalog.patty(code) for code in predictions.codes]
@@ -58,7 +60,25 @@ def prediction_rows(predictions: PattyPredictions, fold: Fold, catalog: Catalog)
             "true_compliance": [p.compliance.value for p in patties],
         }
     )
-    return pd.concat([truth, decisions.drop(columns=["code"])], axis=1)
+    table = pd.concat([truth, decisions.drop(columns=["code"])], axis=1)
+    if task != "multitask":
+        table["task"] = task
+        table["pred_level"] = np.nan
+        table["pred_compliance"] = ""
+        if task == "type":
+            table[["lvl_PP", "lvl_SP", "lvl_CP"]] = np.nan
+        elif task == "level":
+            table["pred_type"] = ""
+            table[["p_C", "p_PP", "p_SP", "p_CP"]] = np.nan
+            table["oracle_level"] = [
+                0.0
+                if int(p.protein) == 0
+                else float(np.clip(predictions.level_by_protein[i, int(p.protein) - 1], 0, 6))
+                for i, p in enumerate(patties)
+            ]
+        else:
+            raise ValueError("unknown prediction task")
+    return table
 
 
 def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyword only
@@ -74,6 +94,7 @@ def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyw
     save_models: bool = False,
     n_boot: int = 2000,
     extra_environment: dict[str, Any] | None = None,
+    task: str = "multitask",
 ) -> EvaluationResult:
     """Evaluate a model over folds and write a complete run directory.
 
@@ -129,10 +150,10 @@ def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyw
         predictions = model.predict(fold.test, source)
         if set(predictions.codes) != set(fold.test):
             raise RuntimeError(f"{fold.key}: the model did not predict exactly the test patties")
-        rows = prediction_rows(predictions, fold, catalog)
+        rows = prediction_rows(predictions, fold, catalog, task)
         test_rows.append(rows)
         if report.val_predictions is not None:
-            val_rows.append(prediction_rows(report.val_predictions, fold, catalog))
+            val_rows.append(prediction_rows(report.val_predictions, fold, catalog, task))
         if report.log is not None:
             logs.append(
                 report.log.assign(protocol=fold.protocol, repeat=fold.repeat, fold=fold.fold)
@@ -165,8 +186,8 @@ def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyw
             fold.key,
             index + 1,
             len(folds),
-            metrics["t1_balanced_accuracy"],
-            metrics["t2_rmse"],
+            metrics.get("t1_balanced_accuracy", float("nan")),
+            metrics.get("t2_rmse", metrics.get("t2_oracle_rmse", float("nan"))),
             time.perf_counter() - started,
         )
 

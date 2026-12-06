@@ -19,6 +19,8 @@ from data_in_beef.cli import (
 
 # The command list of 06-software-architecture.md, section 9.
 SPECIFIED_COMMANDS = {
+    "full-run",
+    "sensitivity",
     "catalog",
     "cache",
     "splits",
@@ -34,6 +36,8 @@ SPECIFIED_COMMANDS = {
 
 # Smallest valid argument list per command.
 MINIMAL_ARGUMENTS: dict[str, list[str]] = {
+    "full-run": ["--manifest", "manifest.yaml", "--state", "runs/workflow", "--out", "results"],
+    "sensitivity": ["--config", "configs/psnet_hsi.yaml"],
     "catalog": [],
     "cache": [],
     "splits": ["--protocol", "p1"],

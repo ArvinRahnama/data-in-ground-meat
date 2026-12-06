@@ -5,7 +5,7 @@ import json
 import pandas as pd
 import pytest
 
-from data_in_beef.cli import EXIT_FAILURE, EXIT_NOT_IMPLEMENTED, main
+from data_in_beef.cli import EXIT_FAILURE, main
 from data_in_beef.errors import ConfigError
 from data_in_beef.evaluation.robustness_reporting import write_robustness_report
 from data_in_beef.utils.runs import RunWriter
@@ -196,8 +196,10 @@ def test_report_cli(runs, tmp_path, caplog):
     )
     assert (tmp_path / "cli" / "DONE").exists()
     assert main(["report", str(runs[0]), "--section", "robustness"]) == EXIT_FAILURE
-    assert main(["report", str(runs[0])]) == EXIT_NOT_IMPLEMENTED
-    assert "M10" in caplog.text
+    assert main(["report", str(runs[0])]) == EXIT_FAILURE
+    assert "--out is required" in caplog.text
+    assert main(["report", "--out", str(tmp_path / "full")]) == EXIT_FAILURE
+    assert "requires --manifest" in caplog.text
 
 
 @pytest.mark.parametrize("problem", ["duplicate_patty", "missing_repeat_patty", "changing_truth"])

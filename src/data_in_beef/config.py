@@ -351,6 +351,7 @@ class BaselineConfig:
     sg_window: int = 15
     n_boot: int = 2000
     evaluation: EvaluationConfig = dataclasses.field(default_factory=EvaluationConfig)
+    source: SourceConfig = dataclasses.field(default_factory=lambda: SourceConfig(kind="hsi_mean"))
 
     def __post_init__(self) -> None:
         """Validate settings before starting an evaluation."""
@@ -362,6 +363,8 @@ class BaselineConfig:
             raise ConfigError("sg_window must be odd and at least 3")
         if self.n_boot < 0:
             raise ConfigError("n_boot must be non-negative")
+        if self.source.kind not in ("hsi_mean", "micronir_mean", "micronir_scans"):
+            raise ConfigError("baselines require HSI means or microNIR means/scans")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -385,6 +388,11 @@ class TrainingConfig:
     binning_p: float = 0.5
     binning_sizes: tuple[int, ...] = (2, 4)
     augment: bool = True
+    sample_with_replacement: bool = False
+    representation: Literal["instances", "patty_mean"] = "instances"
+    mean_draws: int = 16
+    task: Literal["multitask", "type", "level"] = "multitask"
+    width_multiplier: float = 1.0
 
     def __post_init__(self) -> None:
         """Reject invalid settings before reading any spectra."""
@@ -397,6 +405,7 @@ class TrainingConfig:
             "validation_pixels",
             "max_epochs",
             "patience",
+            "mean_draws",
         ):
             if getattr(self, name) < 1:
                 raise ConfigError(f"training.{name} must be positive")
@@ -414,6 +423,8 @@ class TrainingConfig:
             raise ConfigError("invalid dropout or label_smoothing")
         if not 0 <= self.binning_p <= 1 or not self.binning_sizes or min(self.binning_sizes) < 1:
             raise ConfigError("invalid binning settings")
+        if self.width_multiplier not in (0.5, 1.0, 2.0):
+            raise ConfigError("width_multiplier must be 0.5, 1.0 or 2.0")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -431,11 +442,23 @@ class PSNetConfig:
 
     def __post_init__(self) -> None:
         """Validate HSI inputs and the primary or A3 single-channel configuration."""
-        if self.source.kind != "hsi_pixels":
-            raise ConfigError("PSNet evaluation currently requires hsi_pixels; microNIR is M9")
-        if not 0 <= self.source.band_start < self.source.band_stop <= 256:  # noqa: PLR2004
-            raise ConfigError("invalid HSI band range")
-        n_bands = self.source.band_stop - self.source.band_start
+        if self.source.kind == "hsi_pixels":
+            if not 0 <= self.source.band_start < self.source.band_stop <= 256:  # noqa: PLR2004
+                raise ConfigError("invalid HSI band range")
+            n_bands = self.source.band_stop - self.source.band_start
+        elif self.source.kind in ("micronir_scans", "micronir_mean"):
+            n_bands = 125
+            available = 5 if self.source.kind == "micronir_scans" else 1
+            if (
+                self.training.pixels_per_patty != available
+                and not self.training.sample_with_replacement
+            ):
+                raise ConfigError(
+                    f"microNIR has {available} spectra per patty; draw exactly that many per "
+                    "epoch or set training.sample_with_replacement (ADR-0012)"
+                )
+        else:
+            raise ConfigError("PSNet requires hsi_pixels or microNIR spectra")
         p = self.preprocess
         if p.channels not in (("snv", "sg1"), ("snv",), ("sg1",)):
             raise ConfigError("PSNet channels must be [snv, sg1], [snv] or [sg1]")

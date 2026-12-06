@@ -15,7 +15,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from data_in_beef import __version__
 from data_in_beef.errors import ConfigError
@@ -112,13 +114,24 @@ class RunWriter:
     def write_json(self, name: str, data: Any) -> Path:
         """Write JSON (NaN is written as null)."""
         target = self.file(name)
-        target.write_text(json.dumps(_clean(data), indent=2), encoding="utf-8")
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_text(json.dumps(_clean(data), indent=2), encoding="utf-8")
+        temporary.replace(target)
         return target
 
     def write_csv(self, name: str, table: pd.DataFrame) -> Path:
         """Write a table as CSV without the index."""
         target = self.file(name)
         table.to_csv(target, index=False, lineterminator="\n")
+        return target
+
+    def write_arrays(self, name: str, arrays: dict[str, NDArray[Any]]) -> Path:
+        """Write compressed numeric arrays readable without pickle."""
+        if any(value.dtype.hasobject for value in arrays.values()):
+            raise ValueError("run arrays must not contain Python objects")
+        target = self.file(name)
+        with target.open("wb") as stream:
+            np.savez_compressed(stream, allow_pickle=False, **arrays)
         return target
 
     def write_text(self, name: str, text: str) -> Path:
@@ -154,6 +167,14 @@ def read_run_table(path: Path, name: str) -> pd.DataFrame:
     if not is_done(path):
         raise ConfigError(f"run is incomplete: {path}")
     return pd.read_csv(path / name)
+
+
+def read_run_arrays(path: Path, name: str) -> dict[str, NDArray[Any]]:
+    """Read non-pickled arrays from a completed experiment run."""
+    if not is_done(path):
+        raise ConfigError(f"run is incomplete: {path}")
+    with np.load(path / name, allow_pickle=False) as arrays:
+        return {key: arrays[key] for key in arrays.files}
 
 
 def _clean(value: Any) -> Any:

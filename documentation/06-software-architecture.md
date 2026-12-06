@@ -138,7 +138,7 @@ graph TD
   - `utils` imports `errors` and the root;
   - `errors` imports nothing.
 - Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
-- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `evaluation.ablation_reporting`, `interpretation.maps` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
+- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `evaluation.ablation_reporting`, `interpretation.maps`, `interpretation.band_importance` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
 - `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation` and `utils.seeding` (which seeds torch). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
 
 ## 5. Core types and interfaces
@@ -412,6 +412,7 @@ flowchart LR
 | `evaluate` | Runs a model config over a protocol | `--config`, `--protocol`, `--repeats`, `--device` |
 | `train-final` | Trains the final all-patty model using a completed P1 run's median best epoch | `--config`, `--run`, `--device` |
 | `predict` | Predicts patties with a saved model | `--model`, `--codes …` or `--all`, `--device` |
+| `sensitivity` | Inner-only S1 sensitivity | `--config`, `--device` |
 | `importance` | Band importance for a run | `--run` |
 | `maps` | Chemical maps from a run's instance outputs | `--run`, `--codes` |
 | `fuse` | Late fusion (E8) or stacking (R4) of two completed runs with identical splits → a new run directory | `RUN_A RUN_B`, `--weights {equal,inner}` |

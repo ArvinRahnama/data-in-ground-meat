@@ -103,6 +103,7 @@ with label smoothing `ls = 0.05`, `λ = 0.5` and `δ = 1.0` (% w/w). Both terms 
 
 - **Per epoch:** each inner-train patty contributes **k = 256 pixels**, drawn without replacement and redrawn every epoch. Patties therefore weigh equally whatever their size, and the classes are balanced by design (60 patties per type).
 - **Batches:** batch size is 512 and samples are shuffled.
+- **Inputs with few spectra per patty** (microNIR scans or means, patty-mean ablation A1) draw the same 256 spectra per patty per epoch, with replacement, so every input gets the same 84 optimiser steps per epoch ([ADR-0012](adr/0012-equal-optimisation-budget.md)).
 
 **Augmentation** (training only, on raw reflectance, per pixel)
 
@@ -173,7 +174,7 @@ The threshold is **3.5 %** because the formulated levels are integers: 3 % is th
 | Signal | reflectance | absorbance (0–1) |
 | Bands | 224 (1000–1700 nm) | 125 (908–1676 nm) |
 | SG window | 15 (≈ 47 nm) | 7 (≈ 43 nm) |
-| Instances per patty per epoch | 256 sampled | all 5 |
+| Instances per patty per epoch | 256 sampled | 256 drawn with replacement from the 5 scans ([ADR-0012](adr/0012-equal-optimisation-budget.md)) |
 | Binning augmentation | b ∈ {2, 4} | b = 2 |
 | Aggregation | mean probabilities, median level | same, over 5 scans |
 

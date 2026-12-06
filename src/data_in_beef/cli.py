@@ -241,6 +241,40 @@ def _handle_aggregation(args: argparse.Namespace, raw: dict[str, object]) -> int
     return EXIT_OK
 
 
+def _sensitivity_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the fixed inner-only sensitivity options."""
+    _config_arguments(parser)
+    parser.add_argument("--device", choices=DEVICES, default="auto")
+
+
+def _handle_sensitivity(args: argparse.Namespace) -> int:
+    """Run S1 on the five inner folds of P1 repeat zero."""
+    from data_in_beef.experiments.sensitivity import run_sensitivity  # noqa: PLC0415
+
+    config = from_mapping(PSNetConfig, read_yaml(args.config))
+    print(f"sensitivity: {run_sensitivity(_paths(args), config, args.device)}")
+    return EXIT_OK
+
+
+def _full_run_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register resumable remaining-workflow inputs."""
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--state", type=Path, required=True, help="workflow progress directory")
+    parser.add_argument("--out", type=Path, required=True, help="new final report directory")
+    parser.add_argument("--device", choices=DEVICES, default="auto")
+
+
+def _handle_full_run(args: argparse.Namespace) -> int:
+    """Finish the fixed ladder, fresh confirmation, final fitting and report."""
+    from data_in_beef.experiments.complete import run_remaining  # noqa: PLC0415
+
+    out = run_remaining(
+        _paths(args), read_yaml(args.manifest), args.state, args.out, device=args.device
+    )
+    print(f"Completed full evaluation: {out}")
+    return EXIT_OK
+
+
 def _predict_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the options of ``predict``."""
     parser.add_argument(
@@ -288,9 +322,32 @@ def _run_arguments(parser: argparse.ArgumentParser) -> None:
 def _maps_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the options of ``maps``."""
     _run_arguments(parser)
+    parser.add_argument("--device", choices=DEVICES, default="auto", help="R3 replay device")
     parser.add_argument(
         "--codes", nargs="+", metavar="CODE", help="patty codes to render (default: all)"
     )
+
+
+def _handle_maps(args: argparse.Namespace) -> int:
+    """Render verified out-of-fold chemical maps."""
+    from data_in_beef.experiments.interpret import run_maps  # noqa: PLC0415
+
+    print(f"maps: {run_maps(_paths(args), args.run, args.codes, device=args.device)}")
+    return EXIT_OK
+
+
+def _importance_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register a completed run and the replay compute device."""
+    _run_arguments(parser)
+    parser.add_argument("--device", choices=DEVICES, default="auto")
+
+
+def _handle_importance(args: argparse.Namespace) -> int:
+    """Compute held-out wavelength occlusion curves."""
+    from data_in_beef.experiments.interpret import run_importance  # noqa: PLC0415
+
+    print(f"importance: {run_importance(_paths(args), args.run, args.device)}")
+    return EXIT_OK
 
 
 def _fuse_arguments(parser: argparse.ArgumentParser) -> None:
@@ -307,11 +364,20 @@ def _fuse_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _handle_fuse(args: argparse.Namespace) -> int:
+    """Combine paired completed runs using the specified validation rule."""
+    from data_in_beef.experiments.fuse import run_fusion  # noqa: PLC0415
+
+    print(f"fusion: {run_fusion(_paths(args), args.run_a, args.run_b, args.weights)}")
+    return EXIT_OK
+
+
 def _report_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the options of ``report``."""
     parser.add_argument(
-        "runs", type=Path, nargs="+", metavar="RUN", help="completed run directories"
+        "runs", type=Path, nargs="*", metavar="RUN", help="completed run directories"
     )
+    parser.add_argument("--manifest", type=Path, help="explicit YAML manifest for the full report")
     parser.add_argument(
         "--section",
         choices=("all", "robustness", "augmentation", "channels"),
@@ -328,12 +394,18 @@ def _report_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _handle_report(args: argparse.Namespace) -> int:
     """Write the available report section, leaving the full M10 report explicit."""
-    if args.section == "all":
-        logger.error("The full report is planned for M10; use --section robustness for E3.")
-        return EXIT_NOT_IMPLEMENTED
     if args.out is None:
         logger.error("--out is required for a report section")
         return EXIT_FAILURE
+    if args.section == "all":
+        if args.manifest is None or args.runs:
+            logger.error("the full report requires --manifest and --out")
+            return EXIT_FAILURE
+        from data_in_beef.experiments.report import run_full_report  # noqa: PLC0415
+
+        run_full_report(read_yaml(args.manifest), args.out)
+        print(f"Full report: {args.out / 'README.md'}")
+        return EXIT_OK
     from data_in_beef.experiments.report import (  # noqa: PLC0415
         run_augmentation_report,
         run_channel_report,
@@ -367,6 +439,10 @@ def _handle_splits(args: argparse.Namespace) -> int:
 
 
 COMMANDS: tuple[Command, ...] = (
+    Command("full-run", "complete the fixed ladder, confirmation and final report", "M10",
+            _full_run_arguments, _handle_full_run),
+    Command("sensitivity", "run inner-validation hyperparameter sensitivity", "M7",
+            _sensitivity_arguments, _handle_sensitivity),
     Command("catalog", "index the 240 patties and validate the dataset layout", "M1",
             _catalog_arguments, _handle_catalog),
     Command("cache", "build the HSI pixel cache and the microNIR scan cache", "M1",
@@ -381,10 +457,12 @@ COMMANDS: tuple[Command, ...] = (
             _handle_final),
     Command("predict", "predict patties with a saved model", "M6", _predict_arguments,
             _handle_predict),
-    Command("importance", "compute band importance for a completed run", "M8", _run_arguments),
-    Command("maps", "render chemical maps from a completed run", "M8", _maps_arguments),
+    Command("importance", "compute band importance for a completed run", "M8",
+            _importance_arguments, _handle_importance),
+    Command("maps", "render chemical maps from a completed run", "M8",
+            _maps_arguments, _handle_maps),
     Command("fuse", "fuse or stack two completed runs with identical splits", "M9",
-            _fuse_arguments),
+            _fuse_arguments, _handle_fuse),
     Command("report", "build tables, figures, hypothesis tests and targets across runs", "M10",
             _report_arguments, _handle_report),
 )  # fmt: skip

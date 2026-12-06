@@ -50,16 +50,28 @@ class SpectralNetwork(nn.Module):
         self.builder = ChannelBuilder(mean.shape[-1], p.channels, p.sg_window, p.sg_polyorder)
         self.register_buffer("mean", mean.float())
         self.register_buffer("scale", scale.float())
-        self.network = PSNetNetwork(config.training.dropout, in_channels=len(p.channels))
+        self.occlusion: tuple[int, int] | None = None
+        self.network = PSNetNetwork(
+            config.training.dropout,
+            in_channels=len(p.channels),
+            width_multiplier=config.training.width_multiplier,
+            task=config.training.task,
+        )
 
     def forward(self, spectra: Tensor) -> tuple[Tensor, Tensor]:
         """Map (batch, bands) reflectance to (batch, 4) logits and (batch, 3) % levels."""
+        logits, levels = self.network(self.channels(spectra))
+        return logits, levels
+
+    def channels(self, spectra: Tensor) -> Tensor:
+        """Build standardized channels, optionally with an inference occlusion."""
         # Preserve small derivative values; only the network runs under mixed precision.
         with torch.autocast(device_type=spectra.device.type, enabled=False):
             channels: Tensor = self.builder(spectra.float())
             channels = (channels - self.mean) / self.scale
-        logits, levels = self.network(channels)
-        return logits, levels
+            if self.occlusion is not None:
+                channels[..., self.occlusion[0] : self.occlusion[1]] = 0
+        return channels
 
 
 class PSNet:
@@ -152,6 +164,11 @@ class PSNet:
         codes = tuple(arrays)
         if not codes or any(len(a) == 0 for a in arrays.values()):
             raise ValueError("prediction requires non-empty patties")
+        if self.config.training.representation == "patty_mean":
+            arrays = {
+                c: a.mean(axis=0, keepdims=True, dtype=np.float64).astype(np.float32)
+                for c, a in arrays.items()
+            }
         counts = np.asarray([len(arrays[c]) for c in codes], dtype=np.int32)
         proba, levels = self.raw_outputs(np.concatenate(list(arrays.values())))
         offsets = np.concatenate(([0], np.cumsum(counts)))

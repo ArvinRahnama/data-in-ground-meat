@@ -20,11 +20,16 @@ from data_in_beef.models.psnet import PSNet
 from data_in_beef.spectra.augment import AugmentSettings, augment_batch
 from data_in_beef.splits import Fold, validate_fold
 from data_in_beef.training.losses import level_targets, masked_huber_loss, multitask_loss
-from data_in_beef.training.sampling import EpochSpectra, sample_epoch, validation_indices
+from data_in_beef.training.sampling import (
+    EpochSpectra,
+    sample_epoch,
+    sample_mean_epoch,
+    validation_indices,
+)
 from data_in_beef.training.state import EarlyStopping, fit_standardisation, learning_rate
 from data_in_beef.utils.seeding import seed_everything
 
-__all__ = ["train_final", "train_fold", "validation_loss"]
+__all__ = ["train_final", "train_fold", "validation_components", "validation_loss"]
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +57,36 @@ def validation_loss(predictions: PattyPredictions, catalog: Catalog, model: PSNe
     proba = torch.from_numpy(predictions.type_proba)
     predicted = torch.from_numpy(predictions.level_by_protein)
     config = model.config.training
-    loss = F.nll_loss(proba.clamp_min(1e-12).log(), protein) + config.level_loss_weight * (
-        masked_huber_loss(predicted, target, mask, delta=config.huber_delta)
+    type_loss = F.nll_loss(proba.clamp_min(1e-12).log(), protein)
+    level_loss = masked_huber_loss(predicted, target, mask, delta=config.huber_delta)
+    loss = (
+        type_loss
+        if config.task == "type"
+        else level_loss
+        if config.task == "level"
+        else type_loss + config.level_loss_weight * level_loss
     )
     return float(loss)
+
+
+def validation_components(
+    predictions: PattyPredictions, catalog: Catalog, huber_delta: float
+) -> dict[str, float]:
+    """Return λ-independent inner-validation scores of one fitted model."""
+    protein = np.asarray([int(catalog.patty(c).protein) for c in predictions.codes])
+    levels = torch.tensor([float(catalog.patty(c).level) for c in predictions.codes])
+    target, mask = level_targets(torch.from_numpy(protein), levels)
+    proba = np.clip(predictions.type_proba[np.arange(len(protein)), protein], 1e-12, None)
+    predicted = predictions.type_proba.argmax(axis=1)
+    recalls = [float(np.mean(predicted[protein == k] == k)) for k in np.unique(protein)]
+    huber = masked_huber_loss(
+        torch.from_numpy(predictions.level_by_protein), target, mask, delta=huber_delta
+    )
+    return {
+        "type_nll": float(-np.log(proba).mean()),
+        "level_huber": float(huber),
+        "t1_balanced_accuracy": float(np.mean(recalls)),
+    }
 
 
 def _train_epoch(
@@ -96,6 +127,13 @@ def _train_epoch(
                 level_loss_weight=config.level_loss_weight,
                 huber_delta=config.huber_delta,
             )
+            if config.task == "type":
+                loss = F.cross_entropy(
+                    logits.float(), protein, label_smoothing=config.label_smoothing
+                )
+            elif config.task == "level":
+                target, mask = level_targets(protein, level)
+                loss = masked_huber_loss(predicted.float(), target, mask, delta=config.huber_delta)
         loss.backward()  # type: ignore[no-untyped-call]  # torch's backward lacks a typed signature
         optimizer.step()
         losses += loss.detach() * len(batch)
@@ -124,11 +162,19 @@ def train_fold(
     training = _TrainingSource(
         {c: source.instances(c) for c in fold.train}, source.wavelengths_nm, source.name
     )
+    statistics = training.arrays
+    if config.representation == "patty_mean":
+        statistics = {
+            c: a.mean(axis=0, keepdims=True, dtype=np.float64).astype(np.float32)
+            for c, a in statistics.items()
+        }
     mean, scale, n_statistics = fit_standardisation(
-        training.arrays, model.config.preprocess, streams[0], config.statistics_pixels
+        statistics, model.config.preprocess, streams[0], config.statistics_pixels
     )
     model.initialise(source, mean, scale)
     indices = validation_indices(source, fold.val, streams[1], max_pixels=config.validation_pixels)
+    if config.representation == "patty_mean":
+        indices = {c: np.arange(len(source.instances(c)), dtype=np.int64) for c in fold.val}
     validation = {c: source.instances(c)[indices[c]] for c in fold.val}
     module = model.fitted_module()
     optimizer = torch.optim.AdamW(
@@ -142,13 +188,18 @@ def train_fold(
         lr = learning_rate(epoch, config)
         for group in optimizer.param_groups:
             group["lr"] = lr
-        draw = sample_epoch(
-            training,
-            fold.train,
-            streams[2],
-            pixels_per_patty=config.pixels_per_patty,
-            binning_p=config.binning_p if config.augment else 0,
-            binning_sizes=config.binning_sizes,
+        draw = (
+            sample_mean_epoch(training, fold.train, streams[2], draws=config.mean_draws)
+            if config.representation == "patty_mean"
+            else sample_epoch(
+                training,
+                fold.train,
+                streams[2],
+                pixels_per_patty=config.pixels_per_patty,
+                binning_p=config.binning_p if config.augment else 0,
+                binning_sizes=config.binning_sizes,
+                replace=config.sample_with_replacement,
+            )
         )
         loss = _train_epoch(model, draw, catalog, optimizer, generator)
         val_loss = validation_loss(model.predict_arrays(validation), catalog, model)
@@ -204,8 +255,14 @@ def train_final(
     training = _TrainingSource(
         {c: source.instances(c) for c in catalog.codes}, source.wavelengths_nm, source.name
     )
+    statistics = training.arrays
+    if config.representation == "patty_mean":
+        statistics = {
+            c: a.mean(axis=0, keepdims=True, dtype=np.float64).astype(np.float32)
+            for c, a in statistics.items()
+        }
     mean, scale, n_statistics = fit_standardisation(
-        training.arrays, model.config.preprocess, streams[0], config.statistics_pixels
+        statistics, model.config.preprocess, streams[0], config.statistics_pixels
     )
     model.initialise(source, mean, scale)
     module = model.fitted_module()
@@ -219,13 +276,18 @@ def train_final(
         lr = learning_rate(epoch, config)
         for group in optimizer.param_groups:
             group["lr"] = lr
-        draw = sample_epoch(
-            training,
-            catalog.codes,
-            streams[2],
-            pixels_per_patty=config.pixels_per_patty,
-            binning_p=config.binning_p if config.augment else 0,
-            binning_sizes=config.binning_sizes,
+        draw = (
+            sample_mean_epoch(training, catalog.codes, streams[2], draws=config.mean_draws)
+            if config.representation == "patty_mean"
+            else sample_epoch(
+                training,
+                catalog.codes,
+                streams[2],
+                pixels_per_patty=config.pixels_per_patty,
+                binning_p=config.binning_p if config.augment else 0,
+                binning_sizes=config.binning_sizes,
+                replace=config.sample_with_replacement,
+            )
         )
         loss = _train_epoch(model, draw, catalog, optimizer, generator)
         rows.append(

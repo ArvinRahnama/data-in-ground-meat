@@ -72,7 +72,8 @@ def run_final(
     load_folds(reference / "splits.json", cache.catalog)
     source = make_source(cache, **asdict(config.source))
     model = PSNet(config, device)
-    run = RunWriter(create_run_dir(paths.runs_dir, "psnet-hsi", "final"))
+    instrument = "hsi" if config.source.kind == "hsi_pixels" else config.source.kind
+    run = RunWriter(create_run_dir(paths.runs_dir, f"psnet-{instrument}", "final"))
     run.write_text("config.yaml", yaml.safe_dump(asdict(config), sort_keys=False))
     run.write_json(
         "environment.json",
@@ -110,6 +111,10 @@ def run_predict(
     paths: PathsConfig, checkpoint: Path, codes: Sequence[str] | None, *, device: str = "auto"
 ) -> Path:
     """Save checkpoint decisions without assigning an independent performance estimate."""
+    if checkpoint.suffix == ".json":
+        from data_in_beef.experiments.final_selection import predict_selected  # noqa: PLC0415
+
+        return predict_selected(paths, checkpoint, codes, device)
     cache = open_cache(paths.cache_dir)
     model = PSNet.load(checkpoint, device)
     requested = tuple(codes) if codes is not None else cache.catalog.codes

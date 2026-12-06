@@ -55,20 +55,29 @@ class SelectedPipeline:
     task: Task
     details: dict[str, Any]
 
-    def predict(self, spectra: NDArray[np.float64]) -> NDArray[np.float64]:
+    def predict(
+        self, spectra: NDArray[np.float64], occlusion: tuple[int, int] | None = None
+    ) -> NDArray[np.float64]:
         """Return level estimates (n,) or class probabilities (n, classes).
 
         ``spectra`` is a float64 matrix of mean reflectance, shape (n, bands).
         """
+        estimator = self.pipeline
+        if occlusion is not None:
+            if isinstance(estimator, DummyClassifier):
+                raise ValueError("a constant model has no spectral importance")
+            spectra = np.asarray(estimator[:-1].transform(spectra), dtype=np.float64)
+            spectra[:, occlusion[0] : occlusion[1]] = 0
+            estimator = estimator[-1]
         if self.task == "level":
-            return np.asarray(self.pipeline.predict(spectra), dtype=np.float64).reshape(-1)
-        if self.task == "b2" or isinstance(self.pipeline, DummyClassifier):
-            values = np.asarray(self.pipeline.predict_proba(spectra), dtype=np.float64)
+            return np.asarray(estimator.predict(spectra), dtype=np.float64).reshape(-1)
+        if self.task == "b2" or isinstance(estimator, DummyClassifier):
+            values = np.asarray(estimator.predict_proba(spectra), dtype=np.float64)
             count = 4 if self.task == "b2" else 2
             aligned = np.zeros((len(spectra), count), dtype=np.float64)
-            aligned[:, np.asarray(self.pipeline.classes_, dtype=int)] = values
+            aligned[:, np.asarray(estimator.classes_, dtype=int)] = values
             return aligned
-        return np.asarray(softmax(self.pipeline.predict(spectra), axis=1), dtype=np.float64)
+        return np.asarray(softmax(estimator.predict(spectra), axis=1), dtype=np.float64)
 
 
 def _inner_folds(
@@ -95,16 +104,37 @@ def _cv_score(  # noqa: PLR0913, PLR0917 - explicit data and model configuration
     folds: list[tuple[NDArray[np.int64], NDArray[np.int64]]],
     components: int,
     window: int,
+    codes: tuple[str, ...] | None = None,
 ) -> float:
     predictions = np.empty(len(target), dtype=np.float64)
+    grouped_true, grouped_predicted = [], []
     for train, test in folds:
         if task == "binary" and np.unique(target[train]).size == 1:
             predictions[test] = target[train][0]
+            if codes is not None:
+                test_codes = np.asarray(codes)[test]
+                for code in dict.fromkeys(test_codes):
+                    grouped_true.append(target[test][test_codes == code][0])
+                    grouped_predicted.append(float(target[train][0]))
             continue
         model = _pipeline(task, components, window)
         model.fit(spectra[train], _target(target[train], task))
         raw = np.asarray(model.predict(spectra[test]))
         predictions[test] = raw.argmax(axis=1) if task in ("b1", "binary") else raw.reshape(-1)
+        if codes is not None:
+            values = SelectedPipeline(model, task, {}).predict(spectra[test])
+            test_codes = np.asarray(codes)[test]
+            for code in dict.fromkeys(test_codes):
+                mask = test_codes == code
+                grouped_true.append(target[test][mask][0])
+                grouped_predicted.append(
+                    float(np.median(values[mask]))
+                    if task == "level"
+                    else float(values[mask].mean(axis=0).argmax())
+                )
+    if codes is not None:
+        target = np.asarray(grouped_true)
+        predictions = np.asarray(grouped_predicted)
     if task == "level":
         return -float(np.sqrt(np.mean((predictions - target) ** 2)))
     return float(balanced_accuracy_score(target, predictions))
@@ -145,7 +175,24 @@ def select_pipeline(  # noqa: PLR0913, PLR0917 - explicit data, provenance and c
         return SelectedPipeline(
             constant, task, {"components": 0, "strategy": "constant", "training_codes": codes}
         )
-    folds, strategy = _inner_folds(cells, target, config.inner_splits, seed)
+    grouped = len(set(codes)) != len(codes)
+    if grouped:
+        unique = tuple(dict.fromkeys(codes))
+        first = np.asarray([codes.index(c) for c in unique])
+        inner, strategy = _inner_folds(
+            tuple(cells[int(i)] for i in first), target[first], config.inner_splits, seed
+        )
+        indices = np.asarray(codes)
+        folds = [
+            (
+                np.flatnonzero(np.isin(indices, np.asarray(unique)[train])),
+                np.flatnonzero(np.isin(indices, np.asarray(unique)[test])),
+            )
+            for train, test in inner
+        ]
+        strategy = "patty_grouped_" + strategy
+    else:
+        folds, strategy = _inner_folds(cells, target, config.inner_splits, seed)
     ranks = []
     for train, _ in folds:
         transforms = Pipeline(
@@ -157,7 +204,8 @@ def select_pipeline(  # noqa: PLR0913, PLR0917 - explicit data, provenance and c
     if maximum < 1:
         raise DatasetLayoutError("training spectra have no variation after preprocessing")
     scores = [
-        _cv_score(spectra, target, task, folds, k, config.sg_window) for k in range(1, maximum + 1)
+        _cv_score(spectra, target, task, folds, k, config.sg_window, codes if grouped else None)
+        for k in range(1, maximum + 1)
     ]
     best = int(np.argmax(scores)) + 1
     model = _pipeline(task, best, config.sg_window)

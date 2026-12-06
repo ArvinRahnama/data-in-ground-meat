@@ -52,21 +52,31 @@ class PSNetNetwork(nn.Module):
         Two channels for the primary model, one for either A3 ablation.
     """
 
-    def __init__(self, dropout: float = 0.3, *, in_channels: int = 2) -> None:
+    def __init__(
+        self,
+        dropout: float = 0.3,
+        *,
+        in_channels: int = 2,
+        width_multiplier: float = 1.0,
+        task: str = "multitask",
+    ) -> None:
         super().__init__()
         if not 0 <= dropout < 1:
             raise ValueError("dropout must be in [0, 1)")
         if in_channels not in _CHANNEL_COUNTS:
             raise ValueError("in_channels must be 1 or 2")
         self.in_channels = in_channels
-        self.stem = nn.Sequential(*_block(in_channels, 32, 7))
-        self.b1 = nn.Sequential(*_block(32, 32, 5), nn.MaxPool1d(2))
-        self.b2 = nn.Sequential(*_block(32, 64, 5), nn.MaxPool1d(2))
-        self.b3 = nn.Sequential(*_block(64, 128, 3), SqueezeExcitation(128), nn.MaxPool1d(2))
-        self.b4 = nn.Sequential(*_block(128, 128, 3), SqueezeExcitation(128))
-        self.neck = nn.Sequential(nn.Dropout(dropout), nn.Linear(128, 64), nn.GELU())
-        self.type_head = nn.Linear(64, len(PROTEINS))
-        self.level_head = nn.Linear(64, len(LEVEL_PROTEINS))
+        if width_multiplier not in (0.5, 1.0, 2.0) or task not in ("multitask", "type", "level"):
+            raise ValueError("unsupported width or task")
+        c1, c2, c3 = (int(c * width_multiplier) for c in (32, 64, 128))
+        self.stem = nn.Sequential(*_block(in_channels, c1, 7))
+        self.b1 = nn.Sequential(*_block(c1, c1, 5), nn.MaxPool1d(2))
+        self.b2 = nn.Sequential(*_block(c1, c2, 5), nn.MaxPool1d(2))
+        self.b3 = nn.Sequential(*_block(c2, c3, 3), SqueezeExcitation(c3), nn.MaxPool1d(2))
+        self.b4 = nn.Sequential(*_block(c3, c3, 3), SqueezeExcitation(c3))
+        self.neck = nn.Sequential(nn.Dropout(dropout), nn.Linear(c3, 64), nn.GELU())
+        self.type_head = nn.Linear(64, len(PROTEINS)) if task != "level" else None
+        self.level_head = nn.Linear(64, len(LEVEL_PROTEINS)) if task != "type" else None
 
     def forward(self, channels: Tensor) -> tuple[Tensor, Tensor]:
         """Return type logits and unbounded protein-specific inclusion levels.
@@ -83,10 +93,28 @@ class PSNetNetwork(nn.Module):
         level_by_protein : (batch, 3) floating-point tensor
             PP, SP, CP levels in percent w/w. Clipping belongs to patty decisions.
         """
+        return self.heads(self.encode(channels))
+
+    def encode(self, channels: Tensor) -> Tensor:
+        """Return 64-dimensional embeddings for standardized spectral channels."""
         if channels.ndim != 3 or channels.shape[1] != self.in_channels:  # noqa: PLR2004 - B,C,L
             raise ValueError(f"PSNet expects (batch, {self.in_channels}, bands) input")
         if channels.shape[0] == 0 or channels.shape[2] < _MIN_BANDS:
             raise ValueError("PSNet needs a non-empty batch and at least eight bands")
         features: Tensor = self.b4(self.b3(self.b2(self.b1(self.stem(channels)))))
         embedding: Tensor = self.neck(features.mean(dim=-1))
-        return self.type_head(embedding), self.level_head(embedding)
+        return embedding
+
+    def heads(self, embedding: Tensor) -> tuple[Tensor, Tensor]:
+        """Apply the configured task heads to pooled or individual embeddings."""
+        logits = (
+            self.type_head(embedding)
+            if self.type_head is not None
+            else embedding.new_zeros((len(embedding), 4))
+        )
+        levels = (
+            self.level_head(embedding)
+            if self.level_head is not None
+            else embedding.new_zeros((len(embedding), 3))
+        )
+        return logits, levels

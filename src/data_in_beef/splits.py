@@ -10,7 +10,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -220,6 +220,19 @@ def make_folds(catalog: Catalog, protocol: Protocol, config: EvaluationConfig) -
     folds = makers[protocol](catalog, config)
     validate_folds(folds, catalog)
     return folds
+
+
+def make_confirmation_folds(
+    catalog: Catalog, protocol: Protocol, config: EvaluationConfig
+) -> list[Fold]:
+    """Use fresh P1 repeats 5–9 or P2 seeds 10–19 with the original split design."""
+    if protocol not in ("p1", "p2"):
+        raise ValueError("confirmation is defined for P1 and P2")
+    extended = replace(
+        config, p1=replace(config.p1, n_repeats=10), p2=replace(config.p2, n_seeds=20)
+    )
+    start = 5 if protocol == "p1" else 10
+    return [fold for fold in make_folds(catalog, protocol, extended) if fold.repeat >= start]
 
 
 def validate_fold(fold: Fold, catalog: Catalog) -> None:

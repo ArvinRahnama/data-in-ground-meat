@@ -1,0 +1,38 @@
+evaluation:
+  base_seed: 0
+  protocols:
+  - p1
+  save_instance_outputs: false
+model: psnet
+n_boot: 2000
+preprocess:
+  channels:
+  - snv
+  - sg1
+  sg_polyorder: 2
+  sg_window: 15
+source:
+  band_start: 32
+  band_stop: 256
+  kind: hsi_pixels
+training:
+  augment: true
+  batch_size: 512
+  binning_p: 0.5
+  binning_sizes:
+  - 2
+  - 4
+  dropout: 0.3
+  huber_delta: 1.0
+  label_smoothing: 0.05
+  level_loss_weight: 0.5
+  lr: 0.002
+  max_epochs: 60
+  min_lr: 1.0e-05
+  patience: 10
+  pixels_per_patty: 256
+  statistics_pixels: 200000
+  validation_pixels: 1024
+  warmup_epochs: 2
+  weight_decay: 0.0001
+  task: level

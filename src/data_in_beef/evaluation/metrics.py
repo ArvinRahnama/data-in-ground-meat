@@ -226,7 +226,25 @@ def per_cell_accuracy(table: pd.DataFrame) -> dict[str, float]:
 
 def compute_metrics(table: pd.DataFrame) -> dict[str, float]:
     """Return every scalar metric of a predictions table as one flat dictionary."""
-    metrics: dict[str, float] = {}
+    if "task" in table.columns:
+        tasks = set(table["task"])
+        if tasks == {"type"}:
+            return {**t1_metrics(table), **t0_metrics(table), **per_cell_accuracy(table)}
+        if tasks == {"level"}:
+            proteins = table[table["true_type"] != "C"]
+            metrics = regression_summary(
+                proteins["true_level"], proteins["oracle_level"], "t2_oracle"
+            )
+            for label in PROTEIN_LABELS:
+                subset = proteins[proteins["true_type"] == label]
+                metrics.update(
+                    regression_summary(
+                        subset["true_level"], subset["oracle_level"], f"t2_oracle_{label}"
+                    )
+                )
+            return metrics
+        raise ValueError("a prediction table must contain exactly one supported task")
+    metrics = {}
     for function in (t1_metrics, t0_metrics, t2_metrics, t3_metrics, comparability_metrics):
         metrics.update(function(table))
     metrics.update(per_cell_accuracy(table))
@@ -235,6 +253,12 @@ def compute_metrics(table: pd.DataFrame) -> dict[str, float]:
 
 def headline_metrics(table: pd.DataFrame) -> dict[str, float]:
     """Return the headline metrics only (cheap enough for bootstrapping)."""
+    if "task" in table.columns:
+        return {
+            k: v
+            for k, v in compute_metrics(table).items()
+            if k in (*HEADLINE_METRICS, "t2_oracle_rmse")
+        }
     t1 = classification_summary(table["true_type"], table["pred_type"], TYPE_LABELS, "t1")
     t3 = classification_summary(
         table["true_compliance"], table["pred_compliance"], COMPLIANCE_LABELS, "t3"

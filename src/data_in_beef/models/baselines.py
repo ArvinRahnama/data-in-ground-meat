@@ -30,6 +30,18 @@ def _means(codes: Sequence[str], source: InstanceSource) -> NDArray[np.float64]:
     return np.vstack(rows).astype(np.float64)
 
 
+def _observations(
+    codes: Sequence[str], source: InstanceSource
+) -> tuple[NDArray[np.float64], tuple[str, ...]]:
+    """Expand five-scan patties while retaining their grouping identifiers."""
+    if source.name != "micronir_scans":
+        return _means(codes, source), tuple(codes)
+    arrays = [source.instances(c) for c in codes]
+    if any(len(a) != 5 for a in arrays):  # noqa: PLR2004 - fixed acquisition design
+        raise DatasetLayoutError("microNIR scan baselines require five scans per patty")
+    return np.vstack(arrays).astype(np.float64), tuple(c for c in codes for _ in range(5))
+
+
 class PlsrLevel:
     """B3: one level regressor per protein, fitted on that protein and controls."""
 
@@ -44,21 +56,24 @@ class PlsrLevel:
         self.models = []
         for protein in LEVEL_PROTEINS:
             chosen = tuple(c for c in codes if catalog.patty(c).protein in (0, protein))
-            patties = [catalog.patty(c) for c in chosen]
+            spectra, expanded = _observations(chosen, source)
+            patties = [catalog.patty(c) for c in expanded]
             self.models.append(
                 select_pipeline(
-                    _means(chosen, source),
+                    spectra,
                     np.array([p.level for p in patties], dtype=np.float64),
-                    (chosen, tuple(p.cell for p in patties)),
+                    (expanded, tuple(p.cell for p in patties)),
                     "level",
                     self.config,
                     seed,
                 )
             )
 
-    def predict(self, spectra: NDArray[np.float64]) -> NDArray[np.float64]:
+    def predict(
+        self, spectra: NDArray[np.float64], occlusion: tuple[int, int] | None = None
+    ) -> NDArray[np.float64]:
         """Return (n, 3) float64 levels in percent for (n, bands) reflectance spectra."""
-        return np.column_stack([model.predict(spectra) for model in self.models])
+        return np.column_stack([model.predict(spectra, occlusion) for model in self.models])
 
 
 class BaselineModel:
@@ -69,15 +84,17 @@ class BaselineModel:
         self.config = config
         self.nodes: list[SelectedPipeline] = []
         self.selection: dict[str, Any] = {}
+        self.occlusion: tuple[int, int] | None = None
 
     def _fit(
         self, codes: tuple[str, ...], source: InstanceSource, catalog: Catalog, seed: int
     ) -> None:
-        patties = [catalog.patty(c) for c in codes]
+        spectra, expanded = _observations(codes, source)
+        patties = [catalog.patty(c) for c in expanded]
         self.type_model = select_pipeline(
-            _means(codes, source),
+            spectra,
             np.array([p.protein for p in patties], dtype=np.float64),
-            (codes, tuple(p.cell for p in patties)),
+            (expanded, tuple(p.cell for p in patties)),
             "b1" if self.kind == "b1" else "b2",
             self.config,
             seed,
@@ -88,12 +105,13 @@ class BaselineModel:
         if self.kind == "rh":
             for protein in LEVEL_PROTEINS:
                 chosen = tuple(c for c in codes if catalog.patty(c).protein == protein)
-                patties = [catalog.patty(c) for c in chosen]
+                spectra, expanded = _observations(chosen, source)
+                patties = [catalog.patty(c) for c in expanded]
                 self.nodes.append(
                     select_pipeline(
-                        _means(chosen, source),
+                        spectra,
                         np.array([p.level > LEGAL_LIMIT_PCT for p in patties], dtype=np.float64),
-                        (chosen, tuple(p.cell for p in patties)),
+                        (expanded, tuple(p.cell for p in patties)),
                         "binary",
                         self.config,
                         seed,
@@ -130,17 +148,31 @@ class BaselineModel:
 
     def predict(self, codes: Sequence[str], source: InstanceSource) -> PattyPredictions:
         """Return type probabilities, B3 levels and optional RH compliance decisions."""
-        spectra = _means(codes, source)
+        spectra, expanded = _observations(codes, source)
+        count = len(expanded) // len(codes)
+        occlusion = getattr(self, "occlusion", None)
+        probabilities = (
+            self.type_model.predict(spectra, occlusion).reshape(len(codes), count, 4).mean(axis=1)
+        )
+        levels = np.median(
+            self.level_model.predict(spectra, occlusion).reshape(len(codes), count, 3), axis=1
+        )
         compliance = (
-            np.column_stack([m.predict(spectra).argmax(axis=1) == 1 for m in self.nodes])
+            np.column_stack(
+                [
+                    m.predict(spectra).reshape(len(codes), count, 2).mean(axis=1).argmax(axis=1)
+                    == 1
+                    for m in self.nodes
+                ]
+            )
             if self.nodes
             else None
         )
         return PattyPredictions(
             tuple(codes),
-            self.type_model.predict(spectra),
-            self.level_model.predict(spectra),
-            np.ones(len(codes), dtype=np.int32),
+            probabilities,
+            levels,
+            np.full(len(codes), count, dtype=np.int32),
             compliance,
         )
 
