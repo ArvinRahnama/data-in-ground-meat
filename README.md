@@ -2,7 +2,7 @@
 
 This project detects and classifies plant proteins (pea, soybean, chickpea) added to beef patties, using near-infrared (NIR) hyperspectral images.
 
-> **Status:** M0–M6 are complete: baselines and the confound audit, PSNet P1/P2 evaluations, permutation controls, and final-model fitting/prediction. M7 is underway: leave-one-day-out evaluation, A2 augmentation, A3 channels and A5 aggregation are complete; A1, A4 and sensitivity remain. The full statistical report remains planned for M10. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
+> **Status:** M0–M9 are implemented, and the M10 full report, ladder and confirmation run end to end with `full-run`. The microNIR PSNet, PSNet fusion and A1 results from before [ADR-0012](documentation/adr/0012-equal-optimisation-budget.md) are superseded and are re-run by `full-run`. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
 
 ## What the system will do
 
@@ -44,7 +44,8 @@ PSNet is compared against a faithful reproduction of the reference chemometric m
 ├── Datasets/               raw dataset (git-ignored, see below)
 ├── Docs/                   reference papers (PDFs git-ignored)
 ├── data/                   generated caches (git-ignored)
-└── runs/                   experiment outputs (git-ignored)
+├── runs/                   experiment outputs (git-ignored)
+└── outputs/                browsable exports of every figure and table (git-ignored)
 ```
 
 ## Data
@@ -59,6 +60,42 @@ python -m data_in_beef catalog                    # index the 240 patties
 python -m data_in_beef cache                      # build the pixel cache (~0.6 GB)
 python -m data_in_beef audit --config configs/audit.yaml  # E0: confound audit
 ```
+
+## Full run and outputs
+
+One command runs the whole project and resumes where it stopped:
+
+```bash
+python -m data_in_beef doctor                       # check packages, GPU, dataset and cache
+python -m data_in_beef status --adopt configs/full_run.yaml   # what would run, and why
+python -m data_in_beef full-run --adopt configs/full_run.yaml --device cuda
+```
+
+- **Stages:** catalogue and cache, E0 audit, B1/B2/RH on HSI and microNIR, PSNet on HSI and microNIR (P1–P3), both permutation controls, fusion, ablations A1–A5, maps, band importance, S1 sensitivity and the E3/A2/A3 reviews. Then come the improvement ladder (only if a target is missed), its fresh-repeat confirmation, the final models and the full report (tables A–H).
+- **Resuming:** progress is kept in `runs/full-run/`. Re-running `full-run` skips every stage whose runs are complete and whose inputs have not changed.
+- **Reusing earlier runs:** `--adopt configs/full_run.yaml` reuses earlier runs, but only those whose saved configuration still matches the current preset. Anything that no longer matches is re-run, together with everything that depends on it.
+- **Useful options:**
+  - `--dry-run` shows the plan without running anything.
+  - `--no-ladder` stops after the primary experiments.
+  - `--device cpu` works without a GPU.
+- **Outputs:** every figure and table ends up in a new folder `outputs/<YYYYmmdd-HHMMSS>_full-run/`, whose `README.md` holds the headline table and an index. The folder contains:
+  - `figures/comparison/`: all models × protocols
+  - `figures/models/<model>/<protocol>/`: confusion matrices, level scatter, per-cell accuracy, held-out days, learning curves
+  - `figures/audit/`, `figures/maps/` and `figures/importance/`
+  - `tables/`, and `report/` (the full report)
+
+  `outputs/README.md` lists every export, newest first.
+
+Other commands:
+
+| Command | Purpose |
+|---|---|
+| `export [--state DIR \| --manifest YAML]` | Export the current results again without running anything |
+| `plots RUN …` | Draw the figures of any completed run into `outputs/plots/<run>/` |
+| `runs [--filter TEXT]` | List runs with their T1/T2/T3 means |
+| `evaluate`, `audit`, `fuse`, `maps`, `importance`, `sensitivity`, `report`, `train-final`, `predict` | Run a single step (see below and [Architecture §9](documentation/06-software-architecture.md#9-command-line-interface)) |
+
+## Single steps
 
 The audit writes its report, figures, prediction tables and saved randomisation
 to a new `runs/*_audit_e0/` directory. Its findings and the resulting P3 reporting

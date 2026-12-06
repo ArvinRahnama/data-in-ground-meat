@@ -58,6 +58,8 @@
 │   │   ├── metrics.py              T0–T3 metrics (05 §5), pure NumPy / pandas
 │   │   ├── statistics.py           cluster bootstrap, corrected t-test, McNemar, Holm, Wilson
 │   │   ├── reporting.py            tables (Markdown / CSV) and standard figures
+│   │   ├── figures.py              per-run and cross-model PNG figures from saved run files
+│   │   ├── export.py               copies every figure and table into outputs/<stamp>_<name>/
 │   │   └── audit_reporting.py      E0 reference drift, tables, figures and audit report
 │   ├── interpretation/
 │   │   ├── band_importance.py      occlusion importance (04 §9)
@@ -68,7 +70,10 @@
 │   │   ├── baselines.py            E1 suite and E7 label permutation orchestration
 │   │   ├── final.py                final all-patty model
 │   │   ├── fuse.py                 late fusion / stacking of two completed runs (04 §14, R4)
-│   │   └── compare.py              hypothesis tests H1–H5 and targets G1–G8 across runs
+│   │   ├── complete.py             ladder, confirmation, final models and full report
+│   │   ├── pipeline.py             `full-run`: resumable end-to-end stage table (§9)
+│   │   ├── provenance.py           does a completed run still match the current preset?
+│   │   └── outputs.py              export, plots, run listing and environment checks
 │   └── utils/
 │       ├── seeding.py              seed_everything, derived fold seeds
 │       ├── logging_setup.py        stdlib logging configuration
@@ -80,7 +85,8 @@
 ├── notebooks/                      exploration only (07 §10)
 ├── documentation/
 ├── data/                           generated caches, git-ignored
-└── runs/                           experiment outputs, git-ignored
+├── runs/                           experiment outputs, git-ignored
+└── outputs/                        browsable exports of every figure and table, git-ignored
 ```
 
 ## 3. Module responsibilities
@@ -138,7 +144,7 @@ graph TD
   - `utils` imports `errors` and the root;
   - `errors` imports nothing.
 - Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
-- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `evaluation.ablation_reporting`, `interpretation.maps`, `interpretation.band_importance` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
+- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.figures`, `evaluation.export`, `experiments.pipeline` (its state file), `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `evaluation.ablation_reporting`, `interpretation.maps`, `interpretation.band_importance` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
 - `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation` and `utils.seeding` (which seeds torch). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
 
 ## 5. Core types and interfaces
@@ -401,7 +407,20 @@ flowchart LR
 
 ## 9. Command-line interface
 
-`python -m data_in_beef <command> [options]`. Every command logs to stderr, writes outputs to a run directory or the cache, and exits non-zero on failure.
+`python -m data_in_beef <command> [options]`. Every command logs to stderr, writes outputs to a run directory, the cache or `outputs/`, and exits non-zero on failure.
+
+**Whole project**
+
+| Command | Does | Key options |
+|---|---|---|
+| `full-run` | Runs every stage end to end: catalogue and cache, E0, baselines, PSNet, controls, microNIR, fusion, ablations, maps, importance, S1, the E3/A2/A3 reviews, then the ladder (if triggered), confirmation, final models and the full report. Finally exports every figure and table to `outputs/`. Resumable: a stage is skipped while its runs are complete and its inputs unchanged. With `--adopt`, completed runs are reused only when their saved configuration still matches the current preset; downstream stages of anything re-run are re-run too. Refuses to start while another experiment is writing to `runs/` | `--device`, `--adopt YAML`, `--state DIR`, `--out DIR`, `--dry-run`, `--no-ladder`, `--force` |
+| `status` | Shows each stage as done, adopt, run or rerun, with the reason | `--state`, `--adopt` |
+| `export` | Copies and draws every figure and table of a pipeline state (or a manifest) into a new `outputs/<stamp>_<name>/` folder with a `README.md` index | `--state` or `--manifest`, `--out`, `--name` |
+| `plots` | Draws the figures of any completed run (confusion matrices, level scatter, per-cell accuracy, held-out days, learning curves) | `RUN …`, `--out` |
+| `runs` | Lists run directories with completion state and T1/T2/T3 means | `--filter`, `--all` |
+| `doctor` | Checks Python, packages, CUDA, dataset, cache and folders | `--data-root` |
+
+**Single steps**
 
 | Command | Does | Key options |
 |---|---|---|
@@ -416,7 +435,7 @@ flowchart LR
 | `importance` | Band importance for a run | `--run` |
 | `maps` | Chemical maps from a run's instance outputs | `--run`, `--codes` |
 | `fuse` | Late fusion (E8) or stacking (R4) of two completed runs with identical splits → a new run directory | `RUN_A RUN_B`, `--weights {equal,inner}` |
-| `report` | E3 robustness, A2 augmentation and A3 channel comparisons; full tables A–H and tests planned for M10 | `RUN …`, `--section {all,robustness,augmentation,channels}`, `--out` |
+| `report` | E3 robustness, A2 augmentation and A3 channel comparisons; with `--manifest`, the full tables A–H, hypotheses and targets | `RUN …` or `--manifest`, `--section {all,robustness,augmentation,channels}`, `--out` |
 
 ## 10. Caches
 

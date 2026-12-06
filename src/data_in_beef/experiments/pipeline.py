@@ -1,0 +1,751 @@
+"""End-to-end, resumable project pipeline behind ``full-run`` and ``status``.
+
+The pipeline is an ordered list of stages. Each stage fills one or more entries of the
+experiment manifest (``models.psnet_hsi.p1``, ``ablations.A1``, ...) from the entries it
+depends on. A stage is skipped when its recorded outputs are complete and were made from
+the current inputs. Otherwise it is re-run, unless an ``--adopt`` manifest offers a
+completed run that still matches the current preset (see :mod:`.provenance`). Runs that
+no longer match, such as the microNIR PSNet runs made before ADR-0012, are re-run
+automatically, and every stage downstream of a re-run stage is re-run too.
+
+After the primary evidence, the fixed improvement ladder, its confirmation, the final
+models and the full report run through :func:`.complete.run_remaining`. Finally, every
+figure and table is exported to a fresh folder under ``outputs/``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from data_in_beef.config import (
+    AggregationConfig,
+    AuditConfig,
+    BaselineConfig,
+    PathsConfig,
+    Protocol,
+    PSNetConfig,
+    from_mapping,
+    read_yaml,
+)
+from data_in_beef.errors import ConfigError, DataInBeefError
+from data_in_beef.utils.runs import RunWriter, create_run_dir, is_done
+
+__all__ = [
+    "STAGES",
+    "PipelineOptions",
+    "Stage",
+    "StageStatus",
+    "flatten_manifest",
+    "nest_manifest",
+    "plan",
+    "run_pipeline",
+]
+
+logger = logging.getLogger(__name__)
+
+PROTOCOLS: tuple[Protocol, ...] = ("p1", "p2", "p3")
+PENDING = "<pending>"
+_ACTIVE_SECONDS = 15 * 60
+
+
+@dataclass
+class Context:
+    """Everything a stage needs: locations, device and the current manifest entries."""
+
+    paths: PathsConfig
+    config_dir: Path
+    device: str
+    entries: dict[str, Any] = field(default_factory=dict)
+
+    def run(self, key: str) -> Path:
+        """Return the completed run recorded for ``key``."""
+        value = self.entries.get(key)
+        if not isinstance(value, str) or value == PENDING:
+            raise ConfigError(f"pipeline input {key} is not available")
+        return Path(value)
+
+    def psnet(self, preset: str) -> PSNetConfig:
+        """Load a PSNet preset from the configuration directory."""
+        path = self.config_dir / f"{preset}.yaml"
+        return from_mapping(PSNetConfig, read_yaml(path), where=str(path))
+
+    def baseline(self, preset: str) -> BaselineConfig:
+        """Load a chemometric baseline preset from the configuration directory."""
+        path = self.config_dir / f"{preset}.yaml"
+        return from_mapping(BaselineConfig, read_yaml(path), where=str(path))
+
+
+Executor = Callable[[Context], dict[str, Any]]
+Acceptor = Callable[[Context, dict[str, Any]], bool]
+
+
+@dataclass(frozen=True)
+class Stage:
+    """One resumable step of the pipeline.
+
+    Attributes
+    ----------
+    key : str
+        Unique stage name, shown by ``status``.
+    title : str
+        One-line description.
+    outputs : tuple of str
+        Manifest entries the stage fills (dotted keys).
+    inputs : tuple of str
+        Manifest entries the stage reads; a change in any of them makes it stale.
+    execute : callable
+        Runs the stage and returns its outputs.
+    accepts : callable
+        Decides whether outputs offered by an ``--adopt`` manifest are still valid.
+    """
+
+    key: str
+    title: str
+    outputs: tuple[str, ...]
+    inputs: tuple[str, ...]
+    execute: Executor
+    accepts: Acceptor
+
+
+@dataclass(frozen=True)
+class StageStatus:
+    """Planned action for one stage."""
+
+    stage: Stage
+    action: str  # "done", "adopt", "run" or "rerun"
+    reason: str
+    outputs: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class PipelineOptions:
+    """Options of ``full-run``."""
+
+    state_dir: Path
+    outputs_dir: Path
+    adopt: dict[str, Any] | None = None
+    device: str = "auto"
+    ladder: bool = True
+    force: bool = False
+
+
+# ----------------------------------------------------------------------------- manifests
+
+
+def flatten_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Map a nested experiment manifest to dotted entry keys.
+
+    ``models``, ``controls``, ``ablations`` and ``auxiliary`` sections are flattened
+    down to a run path or an ``{"run", "table"}`` specification; other top-level keys
+    (such as ``r1_execution``) are kept as they are.
+    """
+    flat: dict[str, Any] = {}
+    for section, content in manifest.items():
+        if section == "models" and isinstance(content, dict):
+            for name, protocols in content.items():
+                for protocol, path in protocols.items():
+                    flat[f"models.{name}.{protocol}"] = str(path)
+        elif section in ("controls", "ablations", "auxiliary") and isinstance(content, dict):
+            for name, value in content.items():
+                flat[f"{section}.{name}"] = value if isinstance(value, dict) else str(value)
+        else:
+            flat[section] = content
+    return flat
+
+
+def nest_manifest(entries: dict[str, Any]) -> dict[str, Any]:
+    """Inverse of :func:`flatten_manifest` for the report and ladder inputs."""
+    manifest: dict[str, Any] = {}
+    for key, value in entries.items():
+        parts = key.split(".")
+        if parts[0] == "models" and len(parts) == 3:  # noqa: PLR2004 - models.<name>.<protocol>
+            manifest.setdefault("models", {}).setdefault(parts[1], {})[parts[2]] = value
+        elif parts[0] in ("controls", "ablations", "auxiliary") and len(parts) == 2:  # noqa: PLR2004
+            manifest.setdefault(parts[0], {})[parts[1]] = value
+        elif parts[0] in ("data", "reports", "report"):
+            continue
+        else:
+            manifest[key] = value
+    return manifest
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+# ----------------------------------------------------------------------------- validators
+
+
+def _environment_ok(ctx: Context, run: Path) -> bool:
+    """Return whether a run is complete and was made from the current cache (if recorded)."""
+    if not is_done(run):
+        return False
+    environment = run / "environment.json"
+    if not environment.is_file():
+        return True
+    recorded = json.loads(environment.read_text(encoding="utf-8")).get("cache_digest")
+    current = ctx.entries.get("data.cache")
+    return recorded is None or current in (None, PENDING) or recorded == current
+
+
+def _json(run: Path, name: str) -> dict[str, Any]:
+    path = run / name
+    if not path.is_file():
+        return {}
+    value = json.loads(path.read_text(encoding="utf-8"))
+    return value if isinstance(value, dict) else {}
+
+
+def _psnet_acceptor(preset: str, *, permutation: bool = False) -> Acceptor:
+    from data_in_beef.experiments.provenance import psnet_matches  # noqa: PLC0415
+
+    def accepts(ctx: Context, offered: dict[str, Any]) -> bool:
+        config = ctx.psnet(preset)
+        return all(
+            _environment_ok(ctx, Path(v))
+            and psnet_matches(Path(v), config, permutation=permutation)
+            for v in offered.values()
+        )
+
+    return accepts
+
+
+def _baseline_acceptor(preset: str, *, permutation: bool = False) -> Acceptor:
+    from data_in_beef.experiments.provenance import baseline_matches  # noqa: PLC0415
+
+    def accepts(ctx: Context, offered: dict[str, Any]) -> bool:
+        config = ctx.baseline(preset)
+        return all(
+            _environment_ok(ctx, Path(path))
+            and baseline_matches(
+                Path(path), config, key.split(".")[1].split("_")[0], permutation=permutation
+            )
+            for key, path in offered.items()
+        )
+
+    return accepts
+
+
+def _reference_acceptor(file: str, field_name: str, input_key: str) -> Acceptor:
+    """Accept a derived run whose recorded reference is the current input run."""
+    from data_in_beef.experiments.provenance import same_path  # noqa: PLC0415
+
+    def accepts(ctx: Context, offered: dict[str, Any]) -> bool:
+        for value in offered.values():
+            run = Path(value["run"] if isinstance(value, dict) else value)
+            if not is_done(run) or not same_path(
+                _json(run, file).get(field_name), ctx.entries.get(input_key)
+            ):
+                return False
+        return True
+
+    return accepts
+
+
+def _fusion_acceptor(weights: str, a_key: str, b_key: str) -> Acceptor:
+    from data_in_beef.experiments.provenance import same_path  # noqa: PLC0415
+
+    def accepts(ctx: Context, offered: dict[str, Any]) -> bool:
+        for value in offered.values():
+            config = _json(Path(value), "config.json")
+            if not (
+                is_done(Path(value))
+                and config.get("weights") == weights
+                and same_path(config.get("run_a"), ctx.entries.get(a_key))
+                and same_path(config.get("run_b"), ctx.entries.get(b_key))
+            ):
+                return False
+        return True
+
+    return accepts
+
+
+def _done_acceptor(ctx: Context, offered: dict[str, Any]) -> bool:
+    return all(is_done(Path(v)) for v in offered.values())
+
+
+def _sensitivity_acceptor(ctx: Context, offered: dict[str, Any]) -> bool:
+    from data_in_beef.experiments.provenance import psnet_snapshot_matches  # noqa: PLC0415
+
+    run = Path(offered["auxiliary.sensitivity"])
+    default = _json(run, "config.json").get("default")
+    return (
+        _environment_ok(ctx, run)
+        and isinstance(default, dict)
+        and psnet_snapshot_matches(default, ctx.psnet("psnet_hsi"))
+    )
+
+
+def _never(ctx: Context, offered: dict[str, Any]) -> bool:
+    return False
+
+
+# ----------------------------------------------------------------------------- executors
+
+
+def _prepare(ctx: Context) -> dict[str, Any]:
+    from data_in_beef.experiments.prepare import run_cache, run_catalog  # noqa: PLC0415
+
+    run_catalog(ctx.paths)
+    cache = run_cache(ctx.paths)
+    return {"data.cache": cache.digest}
+
+
+def _prepare_acceptor(ctx: Context, offered: dict[str, Any]) -> bool:
+    return False  # the cache digest is always recomputed; reusing a valid cache is cheap
+
+
+def _audit(ctx: Context) -> dict[str, Any]:
+    from data_in_beef.experiments.audit import run_audit  # noqa: PLC0415
+
+    path = ctx.config_dir / "audit.yaml"
+    config = from_mapping(AuditConfig, read_yaml(path), where=str(path))
+    return {"auxiliary.audit": str(run_audit(ctx.paths, config))}
+
+
+def _baselines(
+    preset: str, suffix: str, protocol: Protocol, *, permutation: bool = False
+) -> Executor:
+    def execute(ctx: Context) -> dict[str, Any]:
+        from data_in_beef.experiments.baselines import run_baselines  # noqa: PLC0415
+
+        runs = run_baselines(
+            ctx.paths, ctx.baseline(preset), protocol, permutation_control=permutation
+        )
+        result = {}
+        for run in runs:
+            kind = _json(run, "config.json")["model"]
+            key = f"controls.{kind}" if permutation else f"models.{kind}_{suffix}.{protocol}"
+            result[key] = str(run)
+        return result
+
+    return execute
+
+
+def _psnet(preset: str, key: str, protocol: Protocol, *, permutation: bool = False) -> Executor:
+    def execute(ctx: Context) -> dict[str, Any]:
+        from data_in_beef.experiments.psnet import run_psnet  # noqa: PLC0415
+
+        run = run_psnet(
+            ctx.paths,
+            ctx.psnet(preset),
+            protocol,
+            device=ctx.device,
+            permutation_control=permutation,
+        )
+        return {key: str(run)}
+
+    return execute
+
+
+def _fusion(key: str, a_key: str, b_key: str, weights: str) -> Executor:
+    def execute(ctx: Context) -> dict[str, Any]:
+        from data_in_beef.experiments.fuse import run_fusion  # noqa: PLC0415
+
+        return {key: str(run_fusion(ctx.paths, ctx.run(a_key), ctx.run(b_key), weights))}
+
+    return execute
+
+
+def _aggregation(ctx: Context) -> dict[str, Any]:
+    from data_in_beef.experiments.aggregation import run_aggregation  # noqa: PLC0415
+
+    path = ctx.config_dir / "ablations" / "a5_aggregation.yaml"
+    config = from_mapping(AggregationConfig, read_yaml(path), where=str(path))
+    run = str(run_aggregation(ctx.paths, config, ctx.run("models.psnet_hsi.p1"), device=ctx.device))
+    return {
+        f"ablations.A5_{rule}": {"run": run, "table": f"{rule}/predictions.csv"}
+        for rule in ("mean", "vote", "logit")
+    }
+
+
+def _maps(ctx: Context) -> dict[str, Any]:
+    from data_in_beef.experiments.interpret import run_maps  # noqa: PLC0415
+
+    run = run_maps(ctx.paths, ctx.run("models.psnet_hsi.p1"), device=ctx.device)
+    return {"auxiliary.maps": str(run)}
+
+
+def _importance(key: str, reference: str) -> Executor:
+    def execute(ctx: Context) -> dict[str, Any]:
+        from data_in_beef.experiments.interpret import run_importance  # noqa: PLC0415
+
+        device = ctx.device if "psnet" in reference else "cpu"
+        return {key: str(run_importance(ctx.paths, ctx.run(reference), device))}
+
+    return execute
+
+
+def _sensitivity(ctx: Context) -> dict[str, Any]:
+    from data_in_beef.experiments.sensitivity import run_sensitivity  # noqa: PLC0415
+
+    run = run_sensitivity(ctx.paths, ctx.psnet("psnet_hsi"), ctx.device)
+    return {"auxiliary.sensitivity": str(run)}
+
+
+def _report(key: str, name: str, inputs: tuple[str, ...], writer: str) -> Executor:
+    def execute(ctx: Context) -> dict[str, Any]:
+        from data_in_beef.experiments import report  # noqa: PLC0415
+
+        destination = create_run_dir(ctx.paths.runs_dir, name, "review")
+        getattr(report, writer)([ctx.run(k) for k in inputs], destination)
+        return {key: str(destination)}
+
+    return execute
+
+
+# ----------------------------------------------------------------------------- stage table
+
+
+def _model_key(name: str, protocol: str) -> str:
+    return f"models.{name}.{protocol}"
+
+
+def _stages() -> Iterator[Stage]:
+    yield Stage(
+        "prepare", "catalogue and spectral caches", ("data.cache",), (), _prepare, _prepare_acceptor
+    )
+    yield Stage(
+        "audit",
+        "E0 acquisition-day confound audit",
+        ("auxiliary.audit",),
+        ("data.cache",),
+        _audit,
+        _done_acceptor,
+    )
+    for preset, suffix in (
+        ("baseline_hsi", "hsi"),
+        ("baseline_micronir", "micronir_mean"),
+        ("baseline_micronir_scans", "micronir_scans"),
+    ):
+        for protocol in PROTOCOLS:
+            yield Stage(
+                f"baselines-{suffix}-{protocol}",
+                f"B1/B2/RH on {suffix}, {protocol.upper()}",
+                tuple(_model_key(f"{k}_{suffix}", protocol) for k in ("b1", "b2", "rh")),
+                ("data.cache",),
+                _baselines(preset, suffix, protocol),
+                _baseline_acceptor(preset),
+            )
+    yield Stage(
+        "control-b1",
+        "E7 permutation control for B1",
+        ("controls.b1",),
+        ("data.cache",),
+        _baselines("baseline_hsi", "hsi", "p1", permutation=True),
+        _baseline_acceptor("baseline_hsi", permutation=True),
+    )
+    for name, presets in (
+        ("psnet_hsi", {"p1": "psnet_hsi", "p2": "psnet_hsi", "p3": "psnet_hsi_p3"}),
+        ("psnet_micronir", dict.fromkeys(PROTOCOLS, "psnet_micronir")),
+        ("psnet_micronir_mean", dict.fromkeys(PROTOCOLS, "psnet_micronir_mean")),
+    ):
+        for protocol in PROTOCOLS:
+            key = _model_key(name, protocol)
+            yield Stage(
+                f"{name}-{protocol}",
+                f"PSNet {name.removeprefix('psnet_')}, {protocol.upper()}",
+                (key,),
+                ("data.cache",),
+                _psnet(presets[protocol], key, protocol),
+                _psnet_acceptor(presets[protocol]),
+            )
+    yield Stage(
+        "control-psnet",
+        "E7 permutation control for PSNet",
+        ("controls.psnet",),
+        ("data.cache",),
+        _psnet("psnet_hsi", "controls.psnet", "p1", permutation=True),
+        _psnet_acceptor("psnet_hsi", permutation=True),
+    )
+    for name, a, b in (
+        ("psnet", "psnet_hsi", "psnet_micronir"),
+        ("b1", "b1_hsi", "b1_micronir_mean"),
+    ):
+        for weights in ("equal", "inner"):
+            for protocol in PROTOCOLS:
+                key = _model_key(f"fusion_{name}_{weights}", protocol)
+                a_key, b_key = _model_key(a, protocol), _model_key(b, protocol)
+                yield Stage(
+                    f"fusion-{name}-{weights}-{protocol}",
+                    f"E8 fusion {a} + {b}, {weights} weights, {protocol.upper()}",
+                    (key,),
+                    (a_key, b_key),
+                    _fusion(key, a_key, b_key, weights),
+                    _fusion_acceptor(weights, a_key, b_key),
+                )
+    for ablation, preset in (
+        ("A1", "ablations/a1_patty_mean"),
+        ("A2", "ablations/a2_no_augmentation"),
+        ("A3_snv", "ablations/a3_snv_only"),
+        ("A3_sg1", "ablations/a3_sg1_only"),
+        ("A4_type", "ablations/a4_type_only"),
+        ("A4_level", "ablations/a4_level_only"),
+    ):
+        key = f"ablations.{ablation}"
+        yield Stage(
+            f"ablation-{ablation}",
+            f"ablation {ablation} ({preset})",
+            (key,),
+            ("data.cache",),
+            _psnet(preset, key, "p1"),
+            _psnet_acceptor(preset),
+        )
+    yield Stage(
+        "ablation-A5",
+        "A5 aggregation rules (replay of PSNet HSI P1)",
+        tuple(f"ablations.A5_{r}" for r in ("mean", "vote", "logit")),
+        ("models.psnet_hsi.p1",),
+        _aggregation,
+        _reference_acceptor("environment.json", "reference_run", "models.psnet_hsi.p1"),
+    )
+    yield Stage(
+        "maps",
+        "E5 chemical maps (out-of-fold PSNet HSI)",
+        ("auxiliary.maps",),
+        ("models.psnet_hsi.p1",),
+        _maps,
+        _reference_acceptor("manifest.json", "reference", "models.psnet_hsi.p1"),
+    )
+    for key, reference in (
+        ("auxiliary.importance_psnet", "models.psnet_hsi.p1"),
+        ("auxiliary.importance_b1", "models.b1_hsi.p1"),
+    ):
+        yield Stage(
+            key.replace("auxiliary.", "").replace("_", "-"),
+            f"E5 band importance from {reference}",
+            (key,),
+            (reference,),
+            _importance(key, reference),
+            _reference_acceptor("manifest.json", "reference", reference),
+        )
+    yield Stage(
+        "sensitivity",
+        "S1 inner-validation sensitivity",
+        ("auxiliary.sensitivity",),
+        ("data.cache",),
+        _sensitivity,
+        _sensitivity_acceptor,
+    )
+    robustness = tuple(
+        _model_key(f"{m}_hsi", p) for m in ("psnet", "b1", "b2", "rh") for p in ("p1", "p3")
+    )
+    yield Stage(
+        "report-robustness",
+        "E3 per-day robustness report",
+        ("reports.robustness",),
+        robustness,
+        _report("reports.robustness", "robustness", robustness, "run_robustness_report"),
+        _never,
+    )
+    augmentation = ("models.psnet_hsi.p1", "ablations.A2")
+    yield Stage(
+        "report-augmentation",
+        "A2 augmentation report",
+        ("reports.augmentation",),
+        augmentation,
+        _report("reports.augmentation", "augmentation", augmentation, "run_augmentation_report"),
+        _never,
+    )
+    channels = ("models.psnet_hsi.p1", "ablations.A3_snv", "ablations.A3_sg1")
+    yield Stage(
+        "report-channels",
+        "A3 channel report",
+        ("reports.channels",),
+        channels,
+        _report("reports.channels", "channels", channels, "run_channel_report"),
+        _never,
+    )
+
+
+STAGES: tuple[Stage, ...] = tuple(_stages())
+PRIMARY_OUTPUTS: tuple[str, ...] = tuple(o for s in STAGES for o in s.outputs)
+
+
+# ----------------------------------------------------------------------------- planning
+
+
+def _outputs_complete(values: dict[str, Any]) -> bool:
+    for value in values.values():
+        if value is None or value == PENDING:
+            return False
+        if isinstance(value, dict):
+            if not is_done(Path(value["run"])):
+                return False
+        elif (
+            isinstance(value, str) and ("/" in value or "\\" in value) and not is_done(Path(value))
+        ):
+            return False
+    return True
+
+
+def _status(
+    ctx: Context, stage: Stage, recorded: dict[str, Any], adopt: dict[str, Any]
+) -> StageStatus:
+    current_inputs = {k: ctx.entries.get(k) for k in stage.inputs}
+    mine = {k: ctx.entries[k] for k in stage.outputs if k in ctx.entries}
+    if stage.key == "prepare":
+        return StageStatus(stage, "run", "always verified (cheap when the cache is valid)", {})
+    if len(mine) == len(stage.outputs) and _outputs_complete(mine):
+        if recorded.get(stage.key) == current_inputs:
+            return StageStatus(stage, "done", "complete and up to date", mine)
+        reason = "inputs changed" if stage.key in recorded else "not made by this pipeline"
+    else:
+        reason = "not run yet" if not mine else "incomplete"
+    offered = {k: adopt[k] for k in stage.outputs if k in adopt}
+    if len(offered) == len(stage.outputs) and _outputs_complete(offered):
+        try:
+            if stage.accepts(ctx, offered):
+                return StageStatus(stage, "adopt", "matches the current preset", offered)
+        except (DataInBeefError, OSError, ValueError, KeyError, TypeError) as err:
+            logger.debug("cannot adopt %s: %s", stage.key, err)
+        reason = "offered run no longer matches the current preset or inputs"
+    return StageStatus(stage, "rerun" if mine or offered else "run", reason, {})
+
+
+def _load_state(state_dir: Path) -> dict[str, Any]:
+    path = state_dir / "state.json"
+    if not path.is_file():
+        return {"entries": {}, "inputs": {}, "history": []}
+    state: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return state
+
+
+def _save_state(state_dir: Path, state: dict[str, Any]) -> None:
+    writer = RunWriter(state_dir)
+    writer.write_json("state.json", state)
+    writer.write_json("manifest.json", nest_manifest(state["entries"]))
+
+
+def plan(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> list[StageStatus]:
+    """Return the action each stage would take, without running anything.
+
+    Stages downstream of a stage that will (re-)run are shown as re-running too,
+    because their inputs will change.
+    """
+    state = _load_state(options.state_dir)
+    ctx = Context(paths, config_dir, options.device, dict(state["entries"]))
+    adopt = flatten_manifest(options.adopt or {})
+    statuses = []
+    for stage in STAGES:
+        status = _status(ctx, stage, state["inputs"], adopt)
+        if status.action in ("run", "rerun") and stage.key != "prepare":
+            for key in stage.outputs:
+                ctx.entries[key] = PENDING
+        elif status.action == "adopt":
+            ctx.entries.update(status.outputs)
+        statuses.append(status)
+    return statuses
+
+
+# ----------------------------------------------------------------------------- execution
+
+
+def _active_runs(runs_dir: Path) -> list[Path]:
+    """Incomplete run directories that were written to in the last 15 minutes."""
+    if not runs_dir.is_dir():
+        return []
+    now = time.time()
+    active = []
+    for run in runs_dir.iterdir():
+        if not run.is_dir() or is_done(run) or run.name in ("splits",):
+            continue
+        newest = max((p.stat().st_mtime for p in run.rglob("*") if p.is_file()), default=0.0)
+        if now - newest < _ACTIVE_SECONDS:
+            active.append(run)
+    return active
+
+
+def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> Path:
+    """Run every stale stage, the ladder and report, then export everything to ``outputs/``.
+
+    Returns
+    -------
+    Path
+        The export folder with every figure and table.
+    """
+    from data_in_beef.evaluation.export import export_outputs  # noqa: PLC0415
+    from data_in_beef.experiments.complete import run_remaining  # noqa: PLC0415
+
+    state_dir = options.state_dir
+    busy = [p for p in _active_runs(paths.runs_dir) if p.resolve() != state_dir.resolve()]
+    if busy and not options.force:
+        raise ConfigError(
+            "another experiment appears to be running (recently modified, incomplete): "
+            + ", ".join(p.name for p in busy)
+            + ". Wait for it, or pass --force if it was interrupted."
+        )
+    state = _load_state(state_dir)
+    ctx = Context(paths, config_dir, options.device, dict(state["entries"]))
+    adopt = flatten_manifest(options.adopt or {})
+    total = len(STAGES)
+    for index, stage in enumerate(STAGES, start=1):
+        status = _status(ctx, stage, state["inputs"], adopt)
+        if status.action == "done":
+            logger.info("[%d/%d] %s: up to date", index, total, stage.key)
+            continue
+        if status.action == "adopt":
+            logger.info("[%d/%d] %s: adopted (%s)", index, total, stage.key, status.reason)
+            outputs = status.outputs
+        else:
+            logger.info("[%d/%d] %s: running (%s)", index, total, stage.key, status.reason)
+            started = time.perf_counter()
+            outputs = stage.execute(ctx)
+            state["history"].append(
+                {
+                    "stage": stage.key,
+                    "outputs": outputs,
+                    "seconds": round(time.perf_counter() - started, 1),
+                    "reason": status.reason,
+                }
+            )
+        missing = set(stage.outputs) - set(outputs)
+        if missing:
+            raise ConfigError(f"stage {stage.key} did not produce {sorted(missing)}")
+        ctx.entries.update(outputs)
+        state["entries"] = ctx.entries
+        state["inputs"][stage.key] = {k: ctx.entries.get(k) for k in stage.inputs}
+        _save_state(state_dir, state)
+    manifest = nest_manifest(ctx.entries)
+    if options.adopt and options.adopt.get("r1_execution"):
+        manifest["r1_execution"] = options.adopt["r1_execution"]
+    report: Path | None = None
+    if options.ladder:
+        primary = {k: ctx.entries[k] for k in PRIMARY_OUTPUTS if not k.startswith("reports.")}
+        tag = _digest({"primary": primary, "r1": manifest.get("r1_execution")})[:12]
+        logger.info("ladder, confirmation, final models and full report (state %s)", tag)
+        report = run_remaining(
+            paths,
+            {k: v for k, v in manifest.items() if k != "reports"},
+            state_dir / f"ladder-{tag}",
+            paths.runs_dir / f"full-report-{tag}",
+            device=options.device,
+            config_dir=config_dir,
+        )
+        ctx.entries["report.full"] = str(report)
+        state["entries"] = ctx.entries
+        _save_state(state_dir, state)
+    destination = export_outputs(
+        manifest,
+        options.outputs_dir,
+        report=report,
+        reports={
+            k.removeprefix("reports."): Path(v)
+            for k, v in ctx.entries.items()
+            if k.startswith("reports.")
+        },
+    )
+    logger.info("exported every figure and table to %s", destination)
+    return destination
+
+
+def adopt_manifest(path: Path | None) -> dict[str, Any] | None:
+    """Read an ``--adopt`` manifest, or return ``None``."""
+    return None if path is None else read_yaml(path)

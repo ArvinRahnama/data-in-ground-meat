@@ -4,6 +4,9 @@ Every sub-command of the specification (``documentation/06-software-architecture
 section 9) is registered here. A command without a handler is specified but not implemented
 yet: it exits with ``EXIT_NOT_IMPLEMENTED`` and names the milestone that delivers it
 (``documentation/08-implementation-plan.md``).
+
+``full-run`` runs the whole project end to end and resumes where it stopped; ``status``
+shows what it would do; ``export`` copies every figure and table into ``outputs/``.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from data_in_beef import __version__
 from data_in_beef.config import (
@@ -28,6 +32,9 @@ from data_in_beef.config import (
 )
 from data_in_beef.errors import DataInBeefError
 from data_in_beef.utils.logging_setup import LOG_LEVELS, configure_logging
+
+if TYPE_CHECKING:
+    from data_in_beef.experiments.pipeline import PipelineOptions, StageStatus
 
 __all__ = [
     "COMMANDS",
@@ -47,6 +54,9 @@ EXIT_FAILURE = 1
 # argparse already uses exit code 2 for usage errors.
 EXIT_NOT_IMPLEMENTED = 3
 DEFAULT_PATHS_FILE = Path("configs/paths.yaml")
+DEFAULT_CONFIG_DIR = Path("configs")
+DEFAULT_STATE_DIR = Path("runs/full-run")
+DEFAULT_OUTPUTS_DIR = Path("outputs")
 
 PROTOCOLS = ("p1", "p2", "p3")
 DEVICES = ("auto", "cuda", "cpu")
@@ -256,23 +266,209 @@ def _handle_sensitivity(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _pipeline_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the pipeline state, adoption manifest and configuration directory."""
+    parser.add_argument(
+        "--state",
+        type=Path,
+        default=DEFAULT_STATE_DIR,
+        metavar="DIR",
+        help=f"pipeline progress directory (default: {DEFAULT_STATE_DIR.as_posix()})",
+    )
+    parser.add_argument(
+        "--adopt",
+        type=Path,
+        metavar="YAML",
+        help="manifest of completed runs to reuse when they still match the current presets "
+        "(e.g. configs/full_run.yaml); runs that no longer match are re-run",
+    )
+    parser.add_argument(
+        "--config-dir",
+        type=Path,
+        default=DEFAULT_CONFIG_DIR,
+        metavar="DIR",
+        help=f"experiment presets (default: {DEFAULT_CONFIG_DIR.as_posix()})",
+    )
+
+
 def _full_run_arguments(parser: argparse.ArgumentParser) -> None:
-    """Register resumable remaining-workflow inputs."""
-    parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--state", type=Path, required=True, help="workflow progress directory")
-    parser.add_argument("--out", type=Path, required=True, help="new final report directory")
-    parser.add_argument("--device", choices=DEVICES, default="auto")
+    """Register the options of ``full-run``."""
+    _pipeline_arguments(parser)
+    parser.add_argument(
+        "--device", choices=DEVICES, default="auto", help="compute device (default: auto)"
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUTPUTS_DIR,
+        metavar="DIR",
+        help=f"root of the figure/table exports (default: {DEFAULT_OUTPUTS_DIR.as_posix()})",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="only show which stages would run, then exit"
+    )
+    parser.add_argument(
+        "--no-ladder",
+        action="store_true",
+        help="stop after the primary evidence: no ladder, confirmation, final models or report",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="start even if another experiment appears to be running",
+    )
+
+
+def _pipeline_options(args: argparse.Namespace) -> PipelineOptions:
+    """Build pipeline options from parsed arguments."""
+    from data_in_beef.experiments.pipeline import PipelineOptions  # noqa: PLC0415
+
+    adopt = read_yaml(args.adopt) if args.adopt is not None else None
+    return PipelineOptions(
+        state_dir=args.state,
+        outputs_dir=getattr(args, "out", DEFAULT_OUTPUTS_DIR),
+        adopt=adopt,
+        device=getattr(args, "device", "auto"),
+        ladder=not getattr(args, "no_ladder", False),
+        force=getattr(args, "force", False),
+    )
+
+
+def _print_plan(statuses: Sequence[StageStatus]) -> None:
+    """Print one line per pipeline stage and a summary of the planned actions."""
+    width = max(len(s.stage.key) for s in statuses)
+    print(f"{'#':>3}  {'stage':{width}}  {'action':7}  reason")
+    for index, status in enumerate(statuses, start=1):
+        print(f"{index:3d}  {status.stage.key:{width}}  {status.action:7}  {status.reason}")
+    counts: dict[str, int] = {}
+    for status in statuses:
+        counts[status.action] = counts.get(status.action, 0) + 1
+    print("summary: " + ", ".join(f"{n} {a}" for a, n in sorted(counts.items())))
+    print(
+        "after these stages: ladder (if triggered), confirmation, final models, full report, export"
+    )
 
 
 def _handle_full_run(args: argparse.Namespace) -> int:
-    """Finish the fixed ladder, fresh confirmation, final fitting and report."""
-    from data_in_beef.experiments.complete import run_remaining  # noqa: PLC0415
+    """Run (or resume) the whole project and export every figure and table."""
+    from data_in_beef.experiments.pipeline import plan, run_pipeline  # noqa: PLC0415
 
-    out = run_remaining(
-        _paths(args), read_yaml(args.manifest), args.state, args.out, device=args.device
-    )
-    print(f"Completed full evaluation: {out}")
+    options = _pipeline_options(args)
+    if args.dry_run:
+        _print_plan(plan(_paths(args), args.config_dir, options))
+        return EXIT_OK
+    destination = run_pipeline(_paths(args), args.config_dir, options)
+    print(f"full run complete; every figure and table is in {destination}")
     return EXIT_OK
+
+
+def _handle_status(args: argparse.Namespace) -> int:
+    """Show which pipeline stages are done, adoptable or still to run."""
+    from data_in_beef.experiments.pipeline import plan  # noqa: PLC0415
+
+    _print_plan(plan(_paths(args), args.config_dir, _pipeline_options(args)))
+    return EXIT_OK
+
+
+def _export_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the options of ``export``."""
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--state",
+        type=Path,
+        default=DEFAULT_STATE_DIR,
+        metavar="DIR",
+        help=f"export the runs of a pipeline state (default: {DEFAULT_STATE_DIR.as_posix()})",
+    )
+    source.add_argument(
+        "--manifest", type=Path, metavar="YAML", help="export the runs listed in a manifest"
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUTPUTS_DIR,
+        metavar="DIR",
+        help=f"root of the exports (default: {DEFAULT_OUTPUTS_DIR.as_posix()})",
+    )
+    parser.add_argument("--name", default="export", help="suffix of the new export folder")
+
+
+def _handle_export(args: argparse.Namespace) -> int:
+    """Copy and draw every figure and table of completed runs into a new export folder."""
+    from data_in_beef.experiments.outputs import (  # noqa: PLC0415
+        export_from_manifest,
+        export_from_state,
+    )
+
+    destination = (
+        export_from_manifest(read_yaml(args.manifest), args.out, args.name)
+        if args.manifest is not None
+        else export_from_state(args.state, args.out, args.name)
+    )
+    print(f"export: {destination}")
+    return EXIT_OK
+
+
+def _plots_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the options of ``plots``."""
+    parser.add_argument("runs", type=Path, nargs="+", metavar="RUN", help="run directories")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUTPUTS_DIR / "plots",
+        metavar="DIR",
+        help="output root; each run gets <DIR>/<run name>/ (default: outputs/plots)",
+    )
+
+
+def _handle_plots(args: argparse.Namespace) -> int:
+    """Draw the figures supported by each run's saved files."""
+    from data_in_beef.experiments.outputs import plot_runs  # noqa: PLC0415
+
+    for run, count in plot_runs(args.runs, args.out).items():
+        print(f"{run.name}: {count} figures in {args.out / run.name}")
+    return EXIT_OK
+
+
+def _runs_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the options of ``runs``."""
+    parser.add_argument("--filter", metavar="TEXT", help="only runs whose name contains TEXT")
+    parser.add_argument("--all", action="store_true", help="include incomplete runs")
+
+
+def _handle_runs(args: argparse.Namespace) -> int:
+    """List run directories with their status and headline metrics."""
+    from data_in_beef.experiments.outputs import list_runs  # noqa: PLC0415
+
+    runs = list_runs(_paths(args).runs_dir, contains=args.filter, include_incomplete=args.all)
+    print(f"{'run':58}  {'done':4}  {'T1 bal.acc':>10}  {'T2 RMSE':>7}  {'T3 F1':>6}")
+    for run in runs:
+        cells = [
+            f"{run.metrics[k]:.3f}" if k in run.metrics else ""
+            for k in ("t1_balanced_accuracy", "t2_rmse", "t3_macro_f1")
+        ]
+        done = "yes" if run.done else "no"
+        print(f"{run.name:58}  {done:4}  {cells[0]:>10}  {cells[1]:>7}  {cells[2]:>6}")
+    print(f"{len(runs)} runs")
+    return EXIT_OK
+
+
+def _doctor_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the options of ``doctor``."""
+    _data_root_argument(parser)
+
+
+def _handle_doctor(args: argparse.Namespace) -> int:
+    """Check the Python environment, GPU, dataset, cache and output folders."""
+    from data_in_beef.experiments.outputs import environment_checks  # noqa: PLC0415
+
+    checks = environment_checks(_paths(args), DEFAULT_OUTPUTS_DIR)
+    marks = {"ok": "ok", "warn": "--", "fail": "!!"}
+    for check in checks:
+        print(f"[{marks[check.status]}] {check.label:14} {check.detail}")
+    failures = sum(check.status == "fail" for check in checks)
+    print("all required checks passed" if failures == 0 else f"{failures} problem(s) found")
+    return EXIT_OK if failures == 0 else EXIT_FAILURE
 
 
 def _predict_arguments(parser: argparse.ArgumentParser) -> None:
@@ -439,8 +635,18 @@ def _handle_splits(args: argparse.Namespace) -> int:
 
 
 COMMANDS: tuple[Command, ...] = (
-    Command("full-run", "complete the fixed ladder, confirmation and final report", "M10",
-            _full_run_arguments, _handle_full_run),
+    Command("full-run", "run the whole project end to end (resumable) and export all figures",
+            "M10", _full_run_arguments, _handle_full_run),
+    Command("status", "show which full-run stages are done, adoptable or still to run", "M10",
+            _pipeline_arguments, _handle_status),
+    Command("export", "copy every figure and table of completed runs into outputs/", "M10",
+            _export_arguments, _handle_export),
+    Command("plots", "draw the figures of one or more completed runs", "M10",
+            _plots_arguments, _handle_plots),
+    Command("runs", "list run directories with their status and headline metrics", "M10",
+            _runs_arguments, _handle_runs),
+    Command("doctor", "check the environment, GPU, dataset and cache", "M0",
+            _doctor_arguments, _handle_doctor),
     Command("sensitivity", "run inner-validation hyperparameter sensitivity", "M7",
             _sensitivity_arguments, _handle_sensitivity),
     Command("catalog", "index the 240 patties and validate the dataset layout", "M1",

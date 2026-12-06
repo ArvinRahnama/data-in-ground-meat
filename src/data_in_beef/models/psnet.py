@@ -22,7 +22,7 @@ from data_in_beef.models.psnet_net import PSNetNetwork
 from data_in_beef.spectra.preprocess_torch import ChannelBuilder
 from data_in_beef.splits import Fold
 
-__all__ = ["PSNet", "SpectralNetwork", "resolve_device"]
+__all__ = ["PSNet", "SpectralNetwork", "describe_device", "resolve_device"]
 
 FitFunction = Callable[["PSNet", Fold, InstanceSource, Catalog, int], FitReport]
 
@@ -36,6 +36,16 @@ def resolve_device(device: str) -> torch.device:
     if selected == "cuda" and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
         raise ConfigError("CUDA with bfloat16 support is required; use --device cpu otherwise")
     return torch.device(selected)
+
+
+def describe_device() -> tuple[bool, str]:
+    """Return whether PSNet can use CUDA, and a one-line description of the device."""
+    if not torch.cuda.is_available():
+        return False, f"CUDA not available (torch {torch.__version__}); use --device cpu"
+    name = torch.cuda.get_device_name(0)
+    if not torch.cuda.is_bf16_supported():
+        return False, f"{name} lacks bfloat16 support; use --device cpu"
+    return True, f"{name} (torch {torch.__version__})"
 
 
 class SpectralNetwork(nn.Module):

@@ -19,3 +19,6 @@ dist/
 coverage.xml
 htmlcov/
 .ipynb_checkpoints/
+
+# browsable exports of figures and tables (python -m data_in_beef export / full-run)
+/outputs/

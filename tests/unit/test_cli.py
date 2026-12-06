@@ -20,6 +20,11 @@ from data_in_beef.cli import (
 # The command list of 06-software-architecture.md, section 9.
 SPECIFIED_COMMANDS = {
     "full-run",
+    "status",
+    "export",
+    "plots",
+    "runs",
+    "doctor",
     "sensitivity",
     "catalog",
     "cache",
@@ -36,7 +41,12 @@ SPECIFIED_COMMANDS = {
 
 # Smallest valid argument list per command.
 MINIMAL_ARGUMENTS: dict[str, list[str]] = {
-    "full-run": ["--manifest", "manifest.yaml", "--state", "runs/workflow", "--out", "results"],
+    "full-run": ["--dry-run"],
+    "status": [],
+    "export": [],
+    "plots": ["runs/a"],
+    "runs": [],
+    "doctor": [],
     "sensitivity": ["--config", "configs/psnet_hsi.yaml"],
     "catalog": [],
     "cache": [],
@@ -143,3 +153,33 @@ def test_module_entry_point_runs() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "evaluate" in result.stdout
+
+
+def test_full_run_dry_run_lists_every_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state"
+    assert main(["full-run", "--dry-run", "--state", str(state)]) == EXIT_OK
+    out = capsys.readouterr().out
+    for stage in ("prepare", "psnet_hsi-p1", "psnet_micronir-p3", "ablation-A1", "sensitivity"):
+        assert stage in out
+    assert "full report" in out
+    assert not state.exists()
+    assert main(["status", "--state", str(state)]) == EXIT_OK
+
+
+def test_full_run_rejects_the_former_manifest_interface() -> None:
+    # The former remaining-workflow call must not start the new end-to-end pipeline.
+    argv = ["full-run", "--manifest", "configs/full_run.yaml", "--state", "s", "--out", "o"]
+    with pytest.raises(SystemExit) as excinfo:
+        main(argv)
+    assert excinfo.value.code == 2
+
+
+def test_export_without_state_fails_cleanly(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.ERROR, logger="data_in_beef"):
+        code = main(["export", "--state", str(tmp_path / "none"), "--out", str(tmp_path)])
+    assert code == EXIT_FAILURE
+    assert "no full-run state" in caplog.text
