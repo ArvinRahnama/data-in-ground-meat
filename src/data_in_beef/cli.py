@@ -7,6 +7,7 @@ yet: it exits with ``EXIT_NOT_IMPLEMENTED`` and names the milestone that deliver
 
 ``full-run`` runs the whole project end to end and resumes where it stopped; ``status``
 shows what it would do; ``export`` copies every figure and table into ``outputs/``.
+Without a command, an interactive terminal opens the arrow-key menu (:mod:`.menu`).
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import logging
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -317,6 +319,15 @@ def _full_run_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="start even if another experiment appears to be running",
     )
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        metavar="STAGE",
+        help="run only these stages (names as shown by `status`); skips the ladder and report",
+    )
+    parser.add_argument(
+        "--no-export", action="store_true", help="do not export figures and tables at the end"
+    )
 
 
 def _pipeline_options(args: argparse.Namespace) -> PipelineOptions:
@@ -331,6 +342,8 @@ def _pipeline_options(args: argparse.Namespace) -> PipelineOptions:
         device=getattr(args, "device", "auto"),
         ladder=not getattr(args, "no_ladder", False),
         force=getattr(args, "force", False),
+        only=frozenset(args.only) if getattr(args, "only", None) else None,
+        export=not getattr(args, "no_export", False),
     )
 
 
@@ -358,8 +371,33 @@ def _handle_full_run(args: argparse.Namespace) -> int:
         _print_plan(plan(_paths(args), args.config_dir, options))
         return EXIT_OK
     destination = run_pipeline(_paths(args), args.config_dir, options)
-    print(f"full run complete; every figure and table is in {destination}")
+    done = "selected stages complete" if options.only else "full run complete"
+    if destination is None:
+        print(f"{done}; nothing exported (--no-export)")
+    else:
+        print(f"{done}; every figure and table is in {destination}")
     return EXIT_OK
+
+
+def _menu_arguments(parser: argparse.ArgumentParser) -> None:
+    """``menu`` has no options of its own; the global ``--paths`` still applies."""
+
+
+def _handle_menu(args: argparse.Namespace) -> int:
+    """Open the interactive arrow-key menu."""
+    from data_in_beef.menu import run_menu  # noqa: PLC0415
+
+    base = [] if args.paths == DEFAULT_PATHS_FILE else ["--paths", str(args.paths)]
+    if args.log_level != "INFO":
+        base += ["--log-level", args.log_level]
+    return run_menu(
+        main,
+        _paths(args),
+        base_args=base,
+        config_dir=DEFAULT_CONFIG_DIR,
+        outputs_dir=DEFAULT_OUTPUTS_DIR,
+        state_dir=DEFAULT_STATE_DIR,
+    )
 
 
 def _handle_status(args: argparse.Namespace) -> int:
@@ -635,6 +673,8 @@ def _handle_splits(args: argparse.Namespace) -> int:
 
 
 COMMANDS: tuple[Command, ...] = (
+    Command("menu", "open the interactive menu (also: no command in a terminal)", "M10",
+            _menu_arguments, _handle_menu),
     Command("full-run", "run the whole project end to end (resumable) and export all figures",
             "M10", _full_run_arguments, _handle_full_run),
     Command("status", "show which full-run stages are done, adoptable or still to run", "M10",
@@ -697,9 +737,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="YAML",
         help=f"paths configuration (default: {DEFAULT_PATHS_FILE.as_posix()})",
     )
-    subparsers = parser.add_subparsers(
-        title="commands", dest="command", required=True, metavar="COMMAND"
-    )
+    subparsers = parser.add_subparsers(title="commands", dest="command", metavar="COMMAND")
     for command in COMMANDS:
         sub = subparsers.add_parser(command.name, help=command.help, description=command.help)
         command.add_arguments(sub)
@@ -720,8 +758,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     int
         Process exit code.
     """
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     configure_logging(args.log_level)
+    if args.command is None:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error("a command is required (run it in a terminal to get the menu)")
+        args.command_spec = next(c for c in COMMANDS if c.name == "menu")
     command: Command = args.command_spec
     if command.handler is None:
         logger.error(

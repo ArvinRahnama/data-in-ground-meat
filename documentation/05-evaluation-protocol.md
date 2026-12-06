@@ -196,6 +196,8 @@ shared by RAW and B1. PCA is descriptive only. Run with
 
 Every evaluation run writes machine-readable outputs ([06 §7](06-software-architecture.md#7-run-directory-and-output-files)). The final report is built from them by `report`, never by hand.
 
+`full-run` builds the full report as the immutable run directory `runs/full-report-<tag>/` and copies it, with every figure and table, into a new folder under `outputs/`. Only the final report of M10 is copied into `documentation/results/` ([ADR-0013](adr/0013-end-to-end-pipeline-outputs-and-menu.md)).
+
 **Required tables**
 
 - **A. Headline:** one row per model. Columns:
@@ -530,6 +532,145 @@ means and scales equal the corresponding reference statistics exactly.
 python -m data_in_beef report --section channels --out runs/a3-review-rebuilt runs/20261205-010421_psnet-hsi_p1 runs/20261205-174009_psnet-hsi_p1 runs/20261205-180720_psnet-hsi_p1
 ```
 
-A1, A4 and inner-only S1 sensitivity remain before M7 is complete.
+A1, A4 and the inner-only S1 sensitivity are reported in [§19](#19-m7-remaining-ablations-a1-a4-and-s1-sensitivity).
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 19. M7 remaining ablations (A1, A4) and S1 sensitivity
+
+**A4, single-task heads.** Both variants completed all 25 P1 folds on 2026-12-05:
+
+- type-only in `runs/20261205-222949_psnet-hsi_p1/`;
+- level-only in `runs/20261205-225654_psnet-hsi_p1/`.
+
+Each removes the unused head ([ADR-0011](adr/0011-remaining-experiment-details.md)). Level-only cannot predict the type, so its regression is scored with the known protein type ("oracle type"). The multitask reference is scored the same way for comparison.
+
+| Variant | P1 T1 balanced accuracy | P1 oracle-type T2 RMSE (% w/w) |
+|---|---:|---:|
+| Multitask reference | 85.08% | 0.901 |
+| Type head only | 84.83% | — |
+| Level head only | — | 0.937 |
+
+Sharing the encoder costs nothing for T1 and helps the level slightly. The default stays multitask.
+
+**A1, patty-mean training.** The first run (`runs/20261205-222513_psnet-hsi_p1/`, 33.08% balanced accuracy) is **superseded**. With 16 draws per patty and batch 512, it had about five optimiser steps per epoch and stopped at epoch 3 ([ADR-0012](adr/0012-equal-optimisation-budget.md)). The re-run with 256 draws per patty is a `full-run` stage. A confirmation probe on two folds of repeat 0 reached 52%, still far below pixel training.
+
+**S1, inner-validation sensitivity.** `runs/20261205-231514_sensitivity_s1/` fitted all 17 settings of [04 §11](04-method-psnet.md#11-hyperparameters) on the five inner folds of P1 repeat 0. No outer-test patty was read.
+
+- **Metric:** the recorded score is the inner-validation loss used for early stopping (lower is better). The default scored 0.808 ± 0.082 (mean ± SD, 5 folds).
+- **λ rows:** the `level_loss_weight` rows are not comparable with the others, because λ scales the loss itself.
+- **Other settings:** none moved the mean by more than about one SD. The lowest were label smoothing 0 (0.780), double width (0.779), 512 pixels per patty (0.783) and lr 4e-3 (0.786). The highest was 128 pixels per patty (0.892).
+- **Decision:** the defaults stay fixed, as pre-registered.
+- **Later runs:** runs made after commit `3c5d447` also record λ-independent scores: type NLL, level Huber loss and T1 balanced accuracy.
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 20. M8 interpretation (E5)
+
+**Chemical maps.** `runs/20261205-223917_chemical-maps_e5/` holds an out-of-fold map for each of the 240 patties and a contact sheet for each of the 19 cells. Each map comes from a PSNet HSI P1 checkpoint (`runs/20261205-010421_psnet-hsi_p1/`) that never trained on that patty. The fold provenance is stored in the map manifest and checked by a test. Pixel predictions inherit weak patty labels, so the maps are not validated pixel ground truth. Because H1 failed, they are exploratory ([§22](#22-primary-review-and-improvement-ladder-e9)).
+
+**Band importance.** Occlusion replaced 8-band windows (stride 4) with the training mean, on the held-out patties of the five folds of P1 repeat 0. The runs are:
+
+- PSNet: `runs/20261205-224328_importance-psnet_e5/`
+- B1: `runs/20261205-224108_importance-b1_e5/`
+
+| Model | Windows with the largest T1 balanced-accuracy loss (centre, loss in pp) | Largest T2 RMSE increase |
+|---|---|---|
+| PSNet | 1250 nm (8.8), 1237 nm (8.3), 1162 nm (7.9), 1175 nm (6.7) | 1225–1250 nm |
+| B1 (PLS-DA) | 1425 nm (29.6), 1413 nm (26.7), 1175 nm (22.9), 1162 nm (21.7) | 1425, 1237, 1363 nm |
+
+The reference bands are 1019, 1154, 1248, 1378 and 1450 nm.
+
+- Both models use the region just above 1154 nm, and PSNet also uses the 1248 nm band.
+- B1 leans most heavily on 1413–1425 nm, between the 1378 and 1450 nm water bands.
+- These curves describe the fitted models. With the day confound, they do not prove chemical specificity.
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 21. M9 microNIR and fusion (E6, E8)
+
+**microNIR models.** The baselines were run on the 5-scan means (as in the reference study) and on the individual scans, under P1–P3. microNIR PSNet was first run on 2026-12-06 and then corrected by [ADR-0012](adr/0012-equal-optimisation-budget.md). The superseded rows below are kept for transparency; the report must not use them.
+
+| Input | Model | P1 T1 balanced accuracy | P2 T1 accuracy | P3 T1 balanced accuracy | P1 T2 RMSE (% w/w) | P1 T3 macro-F1 |
+|---|---|---:|---:|---:|---:|---:|
+| means | B1 | 98.17% | 98.47% | 31.25% | 0.641 | 0.9703 |
+| means | B2 | 99.67% | 99.17% | 35.83% | 0.608 | 0.9748 |
+| means | RH | 99.67% | 99.17% | 35.83% | 0.608 | 0.9785 |
+| scans | B1 | 97.75% | 98.06% | 16.25% | 0.749 | 0.9657 |
+| scans | B2 | 98.67% | 99.31% | 31.25% | 0.690 | 0.9776 |
+| scans | RH | 98.67% | 99.31% | 31.25% | 0.690 | 0.9620 |
+| scans | PSNet (ADR-0012) | 96.42% | 97.08% | 34.17% | 0.781 | 0.9519 |
+| scans | PSNet, superseded | 38.92% | 37.78% | 1.67% | 3.408 | 0.3153 |
+| means | PSNet, superseded | 37.00% | 37.08% | 1.67% | 3.418 | 0.2856 |
+
+The corrected scan runs are:
+
+- P1: `runs/20261206-132906_psnet-micronir_scans_p1/`
+- P2: `runs/20261206-140019_psnet-micronir_scans_p2/`
+- P3: `runs/20261206-142116_psnet-micronir_scans_p3/`
+
+They were made by `full-run` with the presets of ADR-0012.
+
+- **Against the baselines:** corrected microNIR PSNet trails them by 1.3–3.3 pp in P1. Under P2 it would miss G2 (97.08% against ≥ 98.6%), G4 for SP (92.2%), and G6 for PP and SP (95.8% and 95.3%). The report decides these formally.
+- **Under P3:** like every model, it collapses to chance level or below.
+- **Not yet available:** the corrected microNIR-mean PSNet, the two PSNet fusion variants and H5 are `full-run` stages still in progress.
+
+**B1 fusion (E8).** This uses equal weights (primary) or inner-tuned weights (variant), from the per-patty probabilities of B1 on HSI means and B1 on microNIR means.
+
+| Model | P1 T1 balanced accuracy | P2 T1 accuracy | P3 T1 balanced accuracy | P2 T2 RMSE (% w/w) | P2 T2 RPD |
+|---|---:|---:|---:|---:|---:|
+| B1, HSI | 98.00% | 98.06% | 40.42% | 0.577 | 3.08 |
+| B1, microNIR means | 98.17% | 98.47% | 31.25% | 0.635 | 2.74 |
+| B1 fusion, equal weights | 98.25% | 98.61% | 49.58% | 0.516 | 3.41 |
+| B1 fusion, inner weights | 98.25% | 98.75% | 37.92% | 0.546 | 3.21 |
+
+- Equal-weight fusion is the most day-robust result so far, at 49.58% under P3.
+- It also gives the best level prediction (RPD 3.41, above the G7 aim of 3).
+- Inner-tuned weights do not improve on equal weights.
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 22. Primary review and improvement ladder (E9)
+
+`runs/20261206-primary-results-review/` applied the targets of §11 and the hypotheses of §9 to the original fixed models. It was made before ADR-0012: its HSI rows stand, but its microNIR rows, H5 and its ladder trigger used the superseded microNIR PSNet runs. `full-run` recomputes all three.
+
+**HSI targets (PSNet, P2, mean of 10 seeds)**
+
+| Target | Value | Threshold | Met |
+|---|---:|---:|---|
+| G1 T1 accuracy | 84.58% | ≥ 97.4% | no |
+| G3 within-protein compliance PP / SP / CP | 93.33% / 65.56% / 90.00% | ≥ 95% each | no |
+| G5 per-protein T3 PP / SP / CP | 97.50% / 77.78% / 93.89% | ≥ 97% each | PP only |
+| G7 T2 RPD | 1.47 | aim ≥ 3 | no |
+| G8 T0 sensitivity at 1 % | 100% | ≥ 0.80 | yes |
+
+**Hypotheses (HSI, P1)**
+
+| Hypothesis | Estimate | Interval / test | Decision |
+|---|---|---|---|
+| H1 PSNet beats the better of B1/B2 by ≥ 2 pp | −12.92 pp vs B1 | corrected one-sided t-test, p = 1.00 | not supported |
+| H2 T3 non-inferior to RH (margin 1 pp) | −8.02 pp | CI −10.49 to −5.57 pp | not supported |
+| H3 P1 → P3 drop no larger than the best baseline's | +9.17 pp larger | CI 2.33 to 16.00 pp | not supported |
+| H4 T0 sensitivity at 1 % ≥ 0.80 | 1.00 | Wilson 95% CI 0.887–1.00 (repeat 0, n = 30) | supported |
+| H5 fusion beats the better single instrument | — | re-test pending (superseded inputs) | pending |
+
+- **Decision rule (§9, H1 ✘):** B1 (PLS-DA) is the recommended model for protein typing.
+- **Maps:** PSNet is 12.9 pp behind the best baseline, so its maps are exploratory only.
+- **Reproduced baselines:** in P2 they already reach the published level. B1 on HSI scores 98.06% against the published 97.42%, and B2/RH on microNIR means score 99.17% against 98.61%. These are reproductions of the reference method, not claims about PSNet (§11 claim rules). Under P3, the same baselines fall to 31–41%.
+
+**Ladder.** The ladder is triggered by G1 and H1 on HSI alone, independent of the microNIR correction. R1 (five seeds per fold, outputs averaged) completed for HSI on 2026-12-06:
+
+- P1: `runs/20261206-033713_ladder-r1-hsi_pixels_p1/`
+- P2: `runs/20261206-055041_ladder-r1-hsi_pixels_p2/`
+- P3: `runs/20261206-063559_ladder-r1-hsi_pixels_p3/`
+
+| HSI model | P1 T1 balanced accuracy | P2 T1 accuracy | P3 T1 balanced accuracy | P1 T2 RMSE (% w/w) | P1 T3 macro-F1 |
+|---|---:|---:|---:|---:|---:|
+| PSNet, single network | 85.08% | 84.58% | 18.33% | 1.135 | 0.8701 |
+| R1, five-seed ensemble | 85.25% | 85.56% | 15.83% | 1.136 | 0.8748 |
+
+- Seed averaging changes nothing that matters, so PSNet's gap is not a variance problem.
+- R1 still misses every HSI target that the single network missed. Under P2, SP within-protein compliance is 66.11%.
+- R2–R4, the fresh-repeat confirmation (P1 repeats 5–9, P2 seeds 10–19), the final models and the full report (tables A–H) all run inside `full-run`. Its R1 step adopts these three HSI runs and re-runs microNIR R1 with the corrected preset.
 
 > All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

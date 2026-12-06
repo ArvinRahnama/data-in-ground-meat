@@ -9,16 +9,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from data_in_beef.config import PathsConfig
+from data_in_beef.config import PathsConfig, read_yaml
 from data_in_beef.errors import ConfigError, DataInBeefError
 from data_in_beef.utils.runs import is_done
 
 __all__ = [
     "Check",
+    "Preset",
     "RunSummary",
+    "describe_presets",
     "environment_checks",
     "export_from_manifest",
     "export_from_state",
+    "find_models",
     "list_runs",
     "plot_runs",
 ]
@@ -42,6 +45,81 @@ class RunSummary:
     name: str
     done: bool
     metrics: dict[str, float]
+
+
+@dataclass(frozen=True)
+class Preset:
+    """An experiment preset that ``evaluate`` or ``audit`` can run.
+
+    ``kind`` is "psnet", "baselines", "aggregation" or "audit".
+    """
+
+    path: Path
+    kind: str
+    title: str
+    protocols: tuple[str, ...]
+
+
+_SOURCES = {
+    "hsi_pixels": "HSI pixels",
+    "hsi_mean": "HSI mean spectra",
+    "micronir_scans": "microNIR scans",
+    "micronir_mean": "microNIR mean spectra",
+}
+_NOT_PRESETS = ("paths.yaml", "full_run.yaml")
+
+
+def _psnet_title(raw: dict[str, Any]) -> str:
+    training = raw.get("training", {})
+    notes = []
+    if training.get("representation") == "patty_mean":
+        notes.append("patty means")
+    if training.get("task", "multitask") != "multitask":
+        notes.append(f"{training['task']} head only")
+    if training.get("augment") is False:
+        notes.append("no augmentation")
+    channels = raw.get("preprocess", {}).get("channels")
+    if channels and list(channels) != ["snv", "sg1"]:
+        notes.append("+".join(channels).upper() + " channel only")
+    source = _SOURCES.get(raw.get("source", {}).get("kind", "hsi_pixels"), "HSI pixels")
+    return f"PSNet on {source}" + (f" ({', '.join(notes)})" if notes else "")
+
+
+def describe_presets(config_dir: Path) -> list[Preset]:
+    """Return the runnable presets in ``config_dir`` and ``config_dir/ablations``."""
+    presets = []
+    paths = sorted(config_dir.glob("*.yaml")) + sorted((config_dir / "ablations").glob("*.yaml"))
+    for path in paths:
+        if path.name in _NOT_PRESETS:
+            continue
+        raw = read_yaml(path)
+        protocols = tuple(raw.get("evaluation", {}).get("protocols", ("p1", "p2", "p3")))
+        if path.name == "audit.yaml":
+            presets.append(Preset(path, "audit", "E0 acquisition-day confound audit", ()))
+        elif raw.get("model") == "psnet":
+            presets.append(Preset(path, "psnet", _psnet_title(raw), protocols))
+        elif raw.get("model") == "psnet_aggregation":
+            title = "A5 aggregation rules (replays a completed PSNet P1 run)"
+            presets.append(Preset(path, "aggregation", title, ("p1",)))
+        elif "models" in raw:
+            source = _SOURCES.get(raw.get("source", {}).get("kind", "hsi_mean"), "HSI means")
+            models = "/".join(str(m).upper() for m in raw["models"])
+            presets.append(Preset(path, "baselines", f"{models} on {source}", protocols))
+    return presets
+
+
+def find_models(runs_dir: Path) -> list[Path]:
+    """Return saved final models and selected bundles, newest first."""
+    if not runs_dir.is_dir():
+        return []
+    found = [
+        candidate
+        for run in runs_dir.iterdir()
+        if run.is_dir() and is_done(run)
+        for candidate in (run / "model.pt", run / "bundle.json")
+        if candidate.is_file()
+    ]
+    return sorted(found, key=lambda p: p.parent.name, reverse=True)
 
 
 def export_from_manifest(manifest: dict[str, Any], outputs_dir: Path, name: str) -> Path:

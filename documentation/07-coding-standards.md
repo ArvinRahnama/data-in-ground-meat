@@ -160,4 +160,4 @@ Each rule has at least one unit test that constructs a violation and expects the
   - use the imperative mood and a subject under 72 characters, with a body explaining *why*;
   - example: `feat(splits): add leave-one-day-out protocol with class-coverage check`.
 - **Never committed:** data, caches, run directories, model weights or PDFs. `.gitignore` covers `Datasets/`, `data/`, `runs/`, `*.pdf` and Python and tool caches.
-- **Results:** experiment results are reported from run directories by the `report` command. Summary tables go into `documentation/results/` once the experiments are done.
+- **Results:** experiment results are reported from run directories by the `report` command or by `full-run`. Every figure and table is exported to the git-ignored `outputs/` folder. Only the final report goes into `documentation/results/`, once the experiments are done ([ADR-0013](adr/0013-end-to-end-pipeline-outputs-and-menu.md)).

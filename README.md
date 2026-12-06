@@ -2,7 +2,14 @@
 
 This project detects and classifies plant proteins (pea, soybean, chickpea) added to beef patties, using near-infrared (NIR) hyperspectral images.
 
-> **Status:** M0–M9 are implemented, and the M10 full report, ladder and confirmation run end to end with `full-run`. The microNIR PSNet, PSNet fusion and A1 results from before [ADR-0012](documentation/adr/0012-equal-optimisation-budget.md) are superseded and are re-run by `full-run`. See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
+> **Status:** M0–M9 are implemented, and M10 runs end to end with `full-run` or the [interactive menu](#interactive-menu). The final run is in progress. Findings so far are in [Evaluation §13–§22](documentation/05-evaluation-protocol.md#13-m5-baseline-results):
+>
+> - The reproduced PLS-DA/LDA baselines reach the published accuracies in random splits.
+> - PSNet does not beat them (H1 fails).
+> - Every model collapses when a whole acquisition day is held out.
+> - The microNIR PSNet results from before [ADR-0012](documentation/adr/0012-equal-optimisation-budget.md) are superseded; the corrected scan model reaches 96–97%.
+>
+> See the [implementation plan](documentation/08-implementation-plan.md); [`documentation/`](documentation/README.md) is the code specification.
 
 ## What the system will do
 
@@ -61,6 +68,26 @@ python -m data_in_beef cache                      # build the pixel cache (~0.6 
 python -m data_in_beef audit --config configs/audit.yaml  # E0: confound audit
 ```
 
+## Interactive menu
+
+Open a terminal in the project folder and run the package without a command:
+
+```bash
+python -m data_in_beef
+```
+
+You can also run `python -m data_in_beef menu`, or `data-in-beef` once the package is installed.
+
+- **Keys:** Up/Down choose, Enter selects, Space ticks items in a list, `a` ticks all, and Esc goes back.
+- **What it offers:**
+  - checking the environment and showing the full-run plan
+  - running the whole project, or only the stages you tick
+  - running one experiment (preset, protocol, device)
+  - exporting every figure and table, drawing the plots of a run, and listing runs with their scores
+  - predicting patties with a saved model, and opening the `outputs/` folder
+- **Commands:** before anything starts, the menu prints the equivalent command, so everything it does can also be typed or scripted.
+- **Ctrl+C:** stops a long run. The completed stages are kept, and choosing the same item again resumes it.
+
 ## Full run and outputs
 
 One command runs the whole project and resumes where it stopped:
@@ -77,6 +104,8 @@ python -m data_in_beef full-run --adopt configs/full_run.yaml --device cuda
 - **Useful options:**
   - `--dry-run` shows the plan without running anything.
   - `--no-ladder` stops after the primary experiments.
+  - `--only STAGE …` runs just those stages (names as shown by `status`).
+  - `--no-export` skips the export.
   - `--device cpu` works without a GPU.
 - **Outputs:** every figure and table ends up in a new folder `outputs/<YYYYmmdd-HHMMSS>_full-run/`, whose `README.md` holds the headline table and an index. The folder contains:
   - `figures/comparison/`: all models × protocols

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import logging
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from data_in_beef.cli import (
 
 # The command list of 06-software-architecture.md, section 9.
 SPECIFIED_COMMANDS = {
+    "menu",
     "full-run",
     "status",
     "export",
@@ -41,6 +43,7 @@ SPECIFIED_COMMANDS = {
 
 # Smallest valid argument list per command.
 MINIMAL_ARGUMENTS: dict[str, list[str]] = {
+    "menu": [],
     "full-run": ["--dry-run"],
     "status": [],
     "export": [],
@@ -183,3 +186,21 @@ def test_export_without_state_fails_cleanly(
         code = main(["export", "--state", str(tmp_path / "none"), "--out", str(tmp_path)])
     assert code == EXIT_FAILURE
     assert "no full-run state" in caplog.text
+
+
+class _Console(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def test_no_command_opens_the_menu_only_in_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    from data_in_beef import menu  # noqa: PLC0415
+
+    calls = []
+    monkeypatch.setattr(menu, "run_menu", lambda dispatch, paths, **kw: calls.append(kw) or 0)
+    monkeypatch.setattr(sys, "stdin", _Console())
+    monkeypatch.setattr(sys, "stdout", _Console())
+    assert main([]) == EXIT_OK
+    assert main(["--log-level", "DEBUG", "menu"]) == EXIT_OK
+    assert calls[0]["base_args"] == []
+    assert calls[1]["base_args"] == ["--log-level", "DEBUG"]

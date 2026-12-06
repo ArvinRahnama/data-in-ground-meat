@@ -26,6 +26,7 @@
 │   ├── __init__.py                 version, public re-exports
 │   ├── __main__.py                 `python -m data_in_beef` → cli.main()
 │   ├── cli.py                      argparse sub-commands (§9)
+│   ├── menu.py                     interactive arrow-key menu over the same commands (§9)
 │   ├── config.py                   frozen dataclasses + strict YAML loader
 │   ├── errors.py                   exception hierarchy
 │   ├── domain.py                   Protein, Compliance, Patty, code parsing, decision rules
@@ -104,12 +105,15 @@
 | `interpretation` | Band importance, maps | train |
 | `experiments` | Orchestration: wiring config → data → folds → models → run directory | contain modelling logic |
 | `cli` | Argument parsing, calling `experiments` | contain logic beyond dispatch |
+| `menu` | Interactive arrow-key menu; turns choices into command lines run through `cli.main` | import `cli` (the dispatcher is passed in); contain experiment logic |
 
 ## 4. Dependency rules
 
 ```mermaid
 graph TD
   cli --> experiments
+  cli --> menu
+  menu --> experiments
   experiments --> config
   experiments --> data
   experiments --> splits
@@ -339,7 +343,8 @@ The optional `PattyPredictions.compliance_by_protein` field carries those decisi
 E7 saves `permuted_labels.json`; its fold digest matches unpermuted repeat 0, while
 its catalogue digest describes permuted labels. The original catalogue digest is
 retained in environment metadata. `evaluation.baseline_reporting` writes the M5
-gate review from completed runs; the general M10 report remains planned.
+gate review from completed runs; `evaluation.reporting.write_full_report` writes
+the M10 report (tables A–H) from a manifest of completed runs.
 
 PSNet `fit_details/` files additionally record fitting codes, fixed validation
 indices, selected epochs, device and precision. `train-final` writes `model.pt`,
@@ -387,6 +392,34 @@ device, folds, prediction metadata, seeds, statistics provenance and validation
 subsets. It writes mean metrics, paired per-repeat changes, a source manifest
 and a report; it makes no test-based configuration choice.
 
+**Pipeline state, full report and exports** ([ADR-0013](adr/0013-end-to-end-pipeline-outputs-and-menu.md)):
+
+```
+runs/full-run/
+├── state.json                manifest entries (dotted keys), the inputs each stage used,
+│                             and a history of executed stages with durations
+├── manifest.json             the same entries as a nested report manifest
+└── ladder-<tag>/             resumable ladder, confirmation and final-model progress
+runs/full-report-<tag>/       immutable full report: tables/A_headline … H_ladder (.csv, .md),
+                              figures/, run_manifest.json, source_hashes.json, README.md, DONE
+outputs/<YYYYmmdd-HHMMSS>_<name>/
+├── README.md                 index, headline table and the required caveat
+├── manifest.json             the runs the export was made from
+├── figures/comparison/       T1, T2, T3 by model and protocol; detection by level; ablations; S1
+├── figures/models/<model>/<protocol>/  confusion_type, confusion_compliance, levels, cells,
+│                             per_day (P3), training (PSNet) PNGs
+├── figures/{controls,ablations,ladder,confirmation,audit,maps,importance}/
+├── tables/                   metrics_by_model, ablations, sensitivity_s1, importance (.csv, .md)
+├── data/models/<model>/<protocol>/  predictions.csv, metrics.json, fold_metrics.csv
+├── report/                   copy of runs/full-report-<tag>/ when it exists
+└── reports/<name>/           copies of the E3, A2 and A3 reviews
+outputs/README.md             list of exports, newest first
+```
+
+`<tag>` is a hash of the primary manifest, so a changed input starts a new ladder state
+and report instead of overwriting an old one. Figures are drawn by `evaluation.figures`
+from saved run files only. `export` and `plots` can therefore redraw them at any time.
+
 ## 8. Data flow
 
 ```mermaid
@@ -409,11 +442,14 @@ flowchart LR
 
 `python -m data_in_beef <command> [options]`. Every command logs to stderr, writes outputs to a run directory, the cache or `outputs/`, and exits non-zero on failure.
 
+**Interactive menu.** `python -m data_in_beef` without a command, in an interactive terminal, opens an arrow-key menu (`menu` opens it explicitly). Each choice is translated into one of the commands below, printed, and run through the same dispatcher. Up/Down move, Enter selects, Space ticks, `a` ticks all, Esc goes back. Without a terminal, a command is still required.
+
 **Whole project**
 
 | Command | Does | Key options |
 |---|---|---|
-| `full-run` | Runs every stage end to end: catalogue and cache, E0, baselines, PSNet, controls, microNIR, fusion, ablations, maps, importance, S1, the E3/A2/A3 reviews, then the ladder (if triggered), confirmation, final models and the full report. Finally exports every figure and table to `outputs/`. Resumable: a stage is skipped while its runs are complete and its inputs unchanged. With `--adopt`, completed runs are reused only when their saved configuration still matches the current preset; downstream stages of anything re-run are re-run too. Refuses to start while another experiment is writing to `runs/` | `--device`, `--adopt YAML`, `--state DIR`, `--out DIR`, `--dry-run`, `--no-ladder`, `--force` |
+| `menu` | Interactive menu: environment check, plan, full run, selected stages, one experiment, export, plots, run list, prediction, open `outputs/` | — |
+| `full-run` | Runs every stage end to end: catalogue and cache, E0, baselines, PSNet, controls, microNIR, fusion, ablations, maps, importance, S1, the E3/A2/A3 reviews, then the ladder (if triggered), confirmation, final models and the full report. Finally exports every figure and table to `outputs/`. Resumable: a stage is skipped while its runs are complete and its inputs unchanged. With `--adopt`, completed runs are reused only when their saved configuration still matches the current preset; downstream stages of anything re-run are re-run too. Refuses to start while another experiment is writing to `runs/` | `--device`, `--adopt YAML`, `--state DIR`, `--out DIR`, `--dry-run`, `--no-ladder`, `--only STAGE …`, `--no-export`, `--force` |
 | `status` | Shows each stage as done, adopt, run or rerun, with the reason | `--state`, `--adopt` |
 | `export` | Copies and draws every figure and table of a pipeline state (or a manifest) into a new `outputs/<stamp>_<name>/` folder with a `README.md` index | `--state` or `--manifest`, `--out`, `--name` |
 | `plots` | Draws the figures of any completed run (confusion matrices, level scatter, per-cell accuracy, held-out days, learning curves) | `RUN …`, `--out` |

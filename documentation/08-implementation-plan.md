@@ -15,7 +15,7 @@ Milestones are built in order. Each milestone is merged to `master` only when it
 | M7b | Improvement ladder (E9, conditional) | M | M7 | ladder log, confirmation runs |
 | M8 | Interpretation (E5) | M | M6 | band importance, chemical maps |
 | M9 | microNIR and fusion (E6, E8) | M | M6 | instrument comparison, fused results |
-| M10 | Report | S | M7–M9 | `documentation/results/`, targets G1–G8, hypothesis decisions |
+| M10 | Report | S | M7–M9 | `full-run`, `outputs/` exports, menu, `documentation/results/`, targets G1–G8, hypothesis decisions |
 
 ## M0 — Scaffolding
 
@@ -172,7 +172,8 @@ the fixed PSNet configuration is not tuned against the observed test results.
 
 ## M7 — Robustness and ablations (E3, E4)
 
-**Status: in progress, E3, A2, A3 and A5 completed.** PSNet P3 completed all eight
+**Status: in progress. E3, A2, A3, A4, A5 and S1 are complete; the A1 re-run of
+[ADR-0012](adr/0012-equal-optimisation-budget.md) is a `full-run` stage.** PSNet P3 completed all eight
 saved folds in `runs/20261205-073110_psnet-hsi_p3/`, with 240 predictions and
 instance-output files. All checkpoints load with the restricted tensor loader;
 fitting provenance and selected epochs pass the artifact audit. The P3 preset
@@ -229,10 +230,17 @@ Validation after the A3 report: 339 default tests pass, with 93% overall
 coverage; formatting, lint and strict typing pass. Reporting tests reject
 missing variants and changes to non-channel settings or fitting provenance.
 
-**Remaining:** implement and run A1 and A4, complete the ablation table, and perform
-S1 sensitivity using inner validation only. M7 is not complete. The conditional
-M7b ladder and full hypothesis tests remain later work; no test result changes
-the fixed configuration.
+A4 is complete: type-only training scores 84.83% P1 balanced accuracy against
+85.08% for the multitask model. The level-only oracle-type RMSE is 0.937 against
+0.901, so the default stays multitask. S1 is complete on inner validation only.
+No setting moved the inner-validation loss by more than about one SD, and the
+defaults stay fixed. See [Evaluation §19](05-evaluation-protocol.md#19-m7-remaining-ablations-a1-a4-and-s1-sensitivity).
+
+The first A1 run (33.08%) is superseded. It had about five optimiser steps per
+epoch and stopped at epoch 3. [ADR-0012](adr/0012-equal-optimisation-budget.md)
+gives every PSNet input the HSI budget, and the corrected A1 runs inside `full-run`.
+
+**Remaining:** the corrected A1 run. Then the ablation table is complete.
 
 **Tasks:**
 
@@ -246,6 +254,18 @@ the fixed configuration.
 - The ablation table is complete.
 
 ## M7b — Improvement ladder (E9, only if triggered)
+
+**Status: triggered and in progress.** G1 and H1 are missed on HSI, independent of
+the microNIR correction. All four rungs, the confirmation splits and the selected
+final bundles are implemented (`experiments/ladder.py`, `models/psnet_ensemble.py`,
+`models/psnet_mil.py`, `experiments/complete.py`).
+
+R1 (five-seed ensemble) is complete for HSI P1–P3. It scores 85.25% P1 balanced
+accuracy against 85.08% for a single network, so it is no gain.
+
+`full-run` adopts these R1 runs, re-runs microNIR R1 with the corrected preset,
+then climbs R2–R4 under the stop rule, runs the confirmation repeats and writes
+Table H. See [Evaluation §22](05-evaluation-protocol.md#22-primary-review-and-improvement-ladder-e9).
 
 **Trigger:** after M7, `report` shows a missed target among G1–G8 ([05 §11](05-evaluation-protocol.md#11-targets-against-the-published-results)), or H1 fails. Otherwise skip this milestone and record "not triggered" in the report.
 
@@ -270,6 +290,13 @@ the fixed configuration.
 
 ## M8 — Interpretation (E5)
 
+**Status: completed 2026-12-05 (optional E5b not run).**
+
+- **Maps:** `runs/20261205-223917_chemical-maps_e5/` holds out-of-fold maps of all 240 patties and 19 per-cell contact sheets. Their fold provenance is checked by a test.
+- **Band importance:** PSNet and B1 occlusion curves, with the reference bands marked, are in `runs/20261205-224328_importance-psnet_e5/` and `runs/20261205-224108_importance-b1_e5/`.
+
+See [Evaluation §20](05-evaluation-protocol.md#20-m8-interpretation-e5).
+
 **Tasks:**
 
 - `interpretation/band_importance.py`, with occlusion for PSNet and B1.
@@ -282,6 +309,15 @@ the fixed configuration.
 - Every map is produced by a model that did not train on that patty. A test checks the fold provenance stored in the map metadata.
 
 ## M9 — microNIR and fusion (E6, E8)
+
+**Status: in progress.**
+
+- **Complete:** the microNIR baselines (5-scan means and individual scans, P1–P3), B1 fusion with equal and inner weights, and `fuse`.
+- **Superseded:** the first microNIR PSNet runs ([ADR-0012](adr/0012-equal-optimisation-budget.md)).
+- **Corrected:** the scan model scores 96.42% (P1), 97.08% (P2) and 34.17% (P3). It is complete.
+- **Pending `full-run` stages:** the corrected mean model, PSNet fusion and H5.
+
+See [Evaluation §21](05-evaluation-protocol.md#21-m9-micronir-and-fusion-e6-e8).
 
 **Tasks:**
 
@@ -300,9 +336,19 @@ the fixed configuration.
 
 ## M10 — Report
 
+**Status: implemented; the final run is in progress.**
+[ADR-0013](adr/0013-end-to-end-pipeline-outputs-and-menu.md) covers the following:
+
+- **`report --manifest`:** writes tables A–H, H1–H5 and G1–G8 with the required figures.
+- **`full-run`:** runs every stage end to end and can be resumed. It reuses earlier runs only when their provenance matches, and exports every figure and table to `outputs/`.
+- **Other commands:** `status`, `export`, `plots`, `runs` and `doctor`.
+- **Interactive menu:** `python -m data_in_beef`.
+
+**Remaining:** finish `full-run`, then copy its final report to `documentation/results/` and record the decisions.
+
 **Tasks:**
 
-- `report` over all final runs → `documentation/results/` containing:
+- `full-run` (or `report --manifest`) over all final runs → `runs/full-report-<tag>/`, exported to `outputs/`. When it is final, it is copied to `documentation/results/`, containing:
   - the tables A–H of [05 §10](05-evaluation-protocol.md#10-reporting);
   - the required figures;
   - the H1–H5 decisions;
@@ -311,5 +357,5 @@ the fixed configuration.
 
 **DoD:**
 
-- Every number in `documentation/results/` can be regenerated by one `report` command from the listed run directories.
+- Every number in `documentation/results/` can be regenerated by one `report --manifest` command from the listed run directories, or by `full-run`.
 - The recommendation follows the decision rules of [05 §9](05-evaluation-protocol.md#9-pre-registered-hypotheses-and-decision-rules).

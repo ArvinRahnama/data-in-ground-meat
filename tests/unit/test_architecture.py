@@ -22,7 +22,8 @@ LEAVES: dict[str, set[str]] = {
 # Importer -> imported, for non-leaf packages (leaf imports are always allowed for them).
 EDGES: dict[str, set[str]] = {
     "__main__": {"cli"},
-    "cli": {"experiments"},
+    "cli": {"experiments", "menu"},
+    "menu": {"experiments"},
     "experiments": {
         "data",
         "splits",

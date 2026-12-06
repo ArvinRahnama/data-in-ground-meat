@@ -19,6 +19,7 @@ An ADR records one significant decision: its context, the decision itself, its c
 | [0010](0010-psnet-training-and-checkpoints.md) | PSNet training, validation and checkpoint boundaries | Accepted |
 | [0011](0011-remaining-experiment-details.md) | Fixed details for the remaining experiments | Accepted; A1 draw count superseded by 0012 |
 | [0012](0012-equal-optimisation-budget.md) | Equal optimisation budget for every PSNet input | Accepted |
+| [0013](0013-end-to-end-pipeline-outputs-and-menu.md) | End-to-end pipeline, run reuse, outputs folder and interactive menu | Accepted |
 
 ## Template
 

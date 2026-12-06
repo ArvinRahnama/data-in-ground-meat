@@ -42,10 +42,13 @@ __all__ = [
     "PipelineOptions",
     "Stage",
     "StageStatus",
+    "active_runs",
+    "check_selection",
     "flatten_manifest",
     "nest_manifest",
     "plan",
     "run_pipeline",
+    "stage_keys",
 ]
 
 logger = logging.getLogger(__name__)
@@ -119,7 +122,7 @@ class StageStatus:
     """Planned action for one stage."""
 
     stage: Stage
-    action: str  # "done", "adopt", "run" or "rerun"
+    action: str  # "done", "adopt", "run", "rerun" or "skip" (not selected with --only)
     reason: str
     outputs: dict[str, Any]
 
@@ -134,6 +137,8 @@ class PipelineOptions:
     device: str = "auto"
     ladder: bool = True
     force: bool = False
+    only: frozenset[str] | None = None
+    export: bool = True
 
 
 # ----------------------------------------------------------------------------- manifests
@@ -624,11 +629,17 @@ def _save_state(state_dir: Path, state: dict[str, Any]) -> None:
     writer.write_json("manifest.json", nest_manifest(state["entries"]))
 
 
+def _not_selected(stage: Stage, only: frozenset[str] | None) -> bool:
+    # The cheap catalogue/cache check always runs: every stage records its cache digest.
+    return only is not None and stage.key != "prepare" and stage.key not in only
+
+
 def plan(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> list[StageStatus]:
     """Return the action each stage would take, without running anything.
 
     Stages downstream of a stage that will (re-)run are shown as re-running too,
-    because their inputs will change.
+    because their inputs will change. With ``options.only``, stages outside the
+    selection that would (re-)run are shown as ``skip``.
     """
     state = _load_state(options.state_dir)
     ctx = Context(paths, config_dir, options.device, dict(state["entries"]))
@@ -636,6 +647,8 @@ def plan(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> list
     statuses = []
     for stage in STAGES:
         status = _status(ctx, stage, state["inputs"], adopt)
+        if status.action in ("run", "rerun") and _not_selected(stage, options.only):
+            status = StageStatus(stage, "skip", f"not selected ({status.reason})", {})
         if status.action in ("run", "rerun") and stage.key != "prepare":
             for key in stage.outputs:
                 ctx.entries[key] = PENDING
@@ -645,11 +658,41 @@ def plan(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> list
     return statuses
 
 
+def stage_keys() -> tuple[str, ...]:
+    """Return every stage name, in execution order."""
+    return tuple(stage.key for stage in STAGES)
+
+
+def check_selection(statuses: list[StageStatus], only: frozenset[str]) -> None:
+    """Reject a selection whose stages would read inputs that are missing or out of date.
+
+    A selected stage may only run when every stage producing its inputs is up to date,
+    adoptable, or selected as well; otherwise it would silently use stale results.
+    """
+    unknown = sorted(only - set(stage_keys()))
+    if unknown:
+        raise ConfigError(f"unknown stages {unknown}; see `status` for the stage names")
+    producers = {key: status for status in statuses for key in status.stage.outputs}
+    problems = []
+    for status in statuses:
+        if status.stage.key not in only or status.action not in ("run", "rerun"):
+            continue
+        for key in status.stage.inputs:
+            producer = producers.get(key)
+            if producer is not None and producer.action == "skip":
+                problems.append(f"{status.stage.key} needs {producer.stage.key}")
+    if problems:
+        raise ConfigError(
+            "these selected stages need stages that are out of date; select those too or run "
+            "the whole project: " + "; ".join(sorted(set(problems)))
+        )
+
+
 # ----------------------------------------------------------------------------- execution
 
 
-def _active_runs(runs_dir: Path) -> list[Path]:
-    """Incomplete run directories that were written to in the last 15 minutes."""
+def active_runs(runs_dir: Path) -> list[Path]:
+    """Return incomplete run directories that were written to in the last 15 minutes."""
     if not runs_dir.is_dir():
         return []
     now = time.time()
@@ -663,25 +706,31 @@ def _active_runs(runs_dir: Path) -> list[Path]:
     return active
 
 
-def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> Path:
+def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> Path | None:
     """Run every stale stage, the ladder and report, then export everything to ``outputs/``.
+
+    With ``options.only``, only the selected stages run (the catalogue/cache check always
+    does), the ladder and report are skipped, and the selection must not depend on
+    out-of-date stages (:func:`check_selection`).
 
     Returns
     -------
-    Path
-        The export folder with every figure and table.
+    Path or None
+        The export folder with every figure and table, or ``None`` without export.
     """
     from data_in_beef.evaluation.export import export_outputs  # noqa: PLC0415
     from data_in_beef.experiments.complete import run_remaining  # noqa: PLC0415
 
     state_dir = options.state_dir
-    busy = [p for p in _active_runs(paths.runs_dir) if p.resolve() != state_dir.resolve()]
+    busy = [p for p in active_runs(paths.runs_dir) if p.resolve() != state_dir.resolve()]
     if busy and not options.force:
         raise ConfigError(
             "another experiment appears to be running (recently modified, incomplete): "
             + ", ".join(p.name for p in busy)
             + ". Wait for it, or pass --force if it was interrupted."
         )
+    if options.only is not None:
+        check_selection(plan(paths, config_dir, options), options.only)
     state = _load_state(state_dir)
     ctx = Context(paths, config_dir, options.device, dict(state["entries"]))
     adopt = flatten_manifest(options.adopt or {})
@@ -690,6 +739,9 @@ def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions)
         status = _status(ctx, stage, state["inputs"], adopt)
         if status.action == "done":
             logger.info("[%d/%d] %s: up to date", index, total, stage.key)
+            continue
+        if status.action in ("run", "rerun") and _not_selected(stage, options.only):
+            logger.info("[%d/%d] %s: skipped (not selected)", index, total, stage.key)
             continue
         if status.action == "adopt":
             logger.info("[%d/%d] %s: adopted (%s)", index, total, stage.key, status.reason)
@@ -717,7 +769,7 @@ def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions)
     if options.adopt and options.adopt.get("r1_execution"):
         manifest["r1_execution"] = options.adopt["r1_execution"]
     report: Path | None = None
-    if options.ladder:
+    if options.ladder and options.only is None:
         primary = {k: ctx.entries[k] for k in PRIMARY_OUTPUTS if not k.startswith("reports.")}
         tag = _digest({"primary": primary, "r1": manifest.get("r1_execution")})[:12]
         logger.info("ladder, confirmation, final models and full report (state %s)", tag)
@@ -732,6 +784,8 @@ def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions)
         ctx.entries["report.full"] = str(report)
         state["entries"] = ctx.entries
         _save_state(state_dir, state)
+    if not options.export:
+        return None
     destination = export_outputs(
         manifest,
         options.outputs_dir,

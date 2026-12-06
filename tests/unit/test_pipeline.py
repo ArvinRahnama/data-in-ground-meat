@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
 
@@ -130,3 +131,22 @@ def test_pipeline_refuses_to_start_beside_an_active_experiment(tmp_path, fake):
     os.utime(active / "run.log", (os.path.getatime(active / "run.log") - old,) * 2)
     pipeline.run_pipeline(paths, CONFIGS, options)
     assert calls == ["a", "b"]
+
+
+def test_only_runs_the_selection_and_rejects_stale_inputs(tmp_path, fake):
+    calls, exports, options = fake
+    paths = _paths(tmp_path)
+    only_b = dataclasses.replace(options, only=frozenset({"b"}))
+    statuses = pipeline.plan(paths, CONFIGS, only_b)
+    assert [s.action for s in statuses] == ["skip", "run"]
+    with pytest.raises(ConfigError, match="b needs a"):
+        pipeline.run_pipeline(paths, CONFIGS, only_b)
+    with pytest.raises(ConfigError, match="unknown stages"):
+        pipeline.check_selection(statuses, frozenset({"nope"}))
+    only_a = dataclasses.replace(options, only=frozenset({"a"}), export=False)
+    assert pipeline.run_pipeline(paths, CONFIGS, only_a) is None
+    assert calls == ["a"]
+    assert exports == []
+    pipeline.run_pipeline(paths, CONFIGS, only_b)
+    assert calls == ["a", "b"]
+    assert pipeline.stage_keys() == ("a", "b")
