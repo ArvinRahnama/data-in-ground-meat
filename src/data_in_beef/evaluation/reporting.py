@@ -408,39 +408,55 @@ def write_full_report(  # noqa: PLR0912, PLR0915 - complete evidence validation 
         "G_targets": targets,
     }
     ladder_rows = []
+    rungs = {step["rung"]: step for step in steps}
     for step in steps:
-        if not trigger["missed"]:
-            raise ConfigError("ladder continued after every target was met")
-        rung_data = {}
+        setups = step.get("setup", {})
         for instrument in ("hsi", "micronir"):
             paths = step[instrument]
             data = {p: read_predictions(Path(paths[p])) for p in ("p1", "p2", "p3")}
-            rung_data[instrument] = data
+            setup = setups.get(instrument, {})
             ladder_rows.append(
                 {
                     "rung": step["rung"],
                     "instrument": instrument,
+                    "base": setup.get("base"),
+                    "binned": setup.get("binned"),
+                    "attention": setup.get("attention"),
+                    "stack": setup.get("stack"),
+                    "best_after": step.get("best_after", {}).get(instrument),
                     **_headline(step["rung"] + "_" + instrument, paths, data),
                 }
             )
+    outcome = manifest.get("ladder_outcome")
+    if steps:
+        best = steps[-1].get("best_after")
+        if best is None:
+            raise ConfigError("ladder steps must record their best configuration (ADR-0014)")
+        final = {
+            i: {p: read_predictions(Path(rungs[best[i]][i][p])) for p in ("p1", "p2")}
+            for i in ("hsi", "micronir")
+        }
         trigger = ladder_trigger(
-            rung_data["hsi"]["p1"],
-            rung_data["hsi"]["p2"],
-            rung_data["micronir"]["p2"],
+            final["hsi"]["p1"],
+            final["hsi"]["p2"],
+            final["micronir"]["p2"],
             models["b1_hsi"]["p1"],
             models["b2_hsi"]["p1"],
             h5_p=h5_p,
         )
+        if outcome == "exhausted":
+            if not trigger["missed"] or len(steps) != 4 or manifest.get("selected_rung"):  # noqa: PLR2004 - four fixed rungs
+                raise ConfigError("an exhausted ladder runs all four rungs and selects none")
+        elif outcome == "met":
+            if trigger["missed"] or manifest.get("selected_rung") != steps[-1]["rung"]:
+                raise ConfigError("a successful ladder stops at its first successful rung")
+        else:
+            raise ConfigError("a triggered ladder must record its outcome (met or exhausted)")
     if ladder_rows:
-        if manifest.get("selected_rung") != steps[-1]["rung"] or (
-            trigger["missed"] and steps[-1]["rung"] != "R4"
-        ):
-            raise ConfigError(
-                "selection must stop at the first successful rung or the exhausted R4"
-            )
         tables["H_ladder"] = pd.DataFrame(ladder_rows)
+    if steps and outcome == "met":
         if not manifest.get("confirmation"):
-            raise ConfigError("a triggered ladder requires confirmation runs")
+            raise ConfigError("a successful ladder requires confirmation runs")
         confirmed = {
             name: {p: read_predictions(Path(paths[p])) for p in ("p1", "p2", "p3")}
             for name, paths in manifest["confirmation"].items()
@@ -464,22 +480,21 @@ def write_full_report(  # noqa: PLR0912, PLR0915 - complete evidence validation 
             ]
         )
         components = manifest.get("confirmation_ladder", [])
-        if components:
-            if [s["rung"] for s in components] != [s["rung"] for s in steps]:
-                raise ConfigError("confirmation component rungs differ from the selected ladder")
-            component_rows = []
-            for step in components:
-                for instrument in ("hsi", "micronir"):
-                    paths = step[instrument]
-                    data = {p: read_predictions(Path(paths[p])) for p in ("p1", "p2", "p3")}
-                    component_rows.append(
-                        {
-                            "rung": step["rung"],
-                            "instrument": instrument,
-                            **_headline(step["rung"] + "_" + instrument, paths, data),
-                        }
-                    )
-            tables["H_confirmation_components"] = pd.DataFrame(component_rows)
+        if [s["rung"] for s in components] != [s["rung"] for s in steps]:
+            raise ConfigError("confirmation component rungs differ from the selected ladder")
+        component_rows = []
+        for step in components:
+            for instrument in ("hsi", "micronir"):
+                paths = step[instrument]
+                data = {p: read_predictions(Path(paths[p])) for p in ("p1", "p2", "p3")}
+                component_rows.append(
+                    {
+                        "rung": step["rung"],
+                        "instrument": instrument,
+                        **_headline(step["rung"] + "_" + instrument, paths, data),
+                    }
+                )
+        tables["H_confirmation_components"] = pd.DataFrame(component_rows)
     for name, table in tables.items():
         run.write_csv(f"tables/{name}.csv", table)
         run.write_text(
@@ -551,7 +566,7 @@ def write_full_report(  # noqa: PLR0912, PLR0915 - complete evidence validation 
         "included. Completed inputs and this report are immutable; use a new output "
         "directory.",
     ]
-    if ladder_rows:
+    if ladder_rows and outcome == "met":
         notes[2:2] = [
             f"The selected rung is {manifest.get('selected_rung')}; "
             f"{len(manifest['ladder'])} rungs were tried. Headline estimates are in "
@@ -561,21 +576,47 @@ def write_full_report(  # noqa: PLR0912, PLR0915 - complete evidence validation 
             f"fixed day folds.",
             "",
         ]
-    if manifest.get("final_models"):
-        notes.extend(
-            [
-                "",
-                "## Final fitted models",
-                "",
-                "The run manifest lists the final all-patty checkpoints and prediction runs. "
-                "These fits are for subsequent use and demonstration, not performance estimates. "
-                "Selected bundles include the reference models. For deployment, follow the "
-                "recommendation above rather than assuming the neural model is preferable.",
-                "",
-                "Use `python -m data_in_beef predict --model <selected-run>/bundle.json "
-                "--all --device cpu` to load a selected bundle. Training durations and "
-                "stacking weights are fixed from confirmation-fold validation choices.",
-            ]
-        )
+    elif ladder_rows:
+        notes[2:2] = [
+            "The improvement ladder is exhausted: all four rungs were run and none met "
+            "every target. As fixed by ADR-0014, no configuration is selected or "
+            "confirmed, and the original results in A_headline remain the headline. "
+            "Table H reports every rung, the configuration each one extended (chosen by "
+            "inner-validation balanced accuracy, ADR-0016), and the best configuration "
+            "after it.",
+            "",
+        ]
+    finals = manifest.get("final_models") or {}
+    if finals:
+        selected = any(name.startswith("selected_") for name in finals)
+        notes.extend(["", "## Final fitted models", ""])
+        if selected:
+            notes.extend(
+                [
+                    "The run manifest lists the final all-patty checkpoints and prediction "
+                    "runs. These fits are for subsequent use and demonstration, not "
+                    "performance estimates. Selected bundles include the reference models. "
+                    "For deployment, follow the recommendation above rather than assuming "
+                    "the neural model is preferable.",
+                    "",
+                    "Use `python -m data_in_beef predict --model <selected-run>/bundle.json "
+                    "--all --device cpu` to load a selected bundle. Training durations and "
+                    "stacking weights are fixed from confirmation-fold validation choices.",
+                ]
+            )
+        else:
+            notes.extend(
+                [
+                    "The run manifest lists the final all-patty checkpoints of the primary "
+                    "PSNet models. These fits are for subsequent use and demonstration, not "
+                    "performance estimates. No ladder configuration was selected, so no "
+                    "selected bundle was fitted. For deployment, follow the recommendation "
+                    "above rather than assuming the neural model is preferable.",
+                    "",
+                    "Use `python -m data_in_beef predict --model <final-run>/model.pt --all "
+                    "--device cpu` to load a final model. Its training duration is the "
+                    "median best epoch of the primary P1 run.",
+                ]
+            )
     run.write_text("README.md", "\n".join(notes) + "\n")
     run.mark_done()

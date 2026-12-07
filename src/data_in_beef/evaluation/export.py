@@ -217,8 +217,16 @@ def _readme(  # noqa: PLR0913 - one index page assembled from the export parts
         "level scatter, per-cell accuracy, held-out days (P3), learning curves |",
         f"| `figures/controls/`, `figures/ablations/` | {counts.get('controls', 0)} + "
         f"{counts.get('ablations', 0)} per-run figures |",
-        f"| `figures/ladder/`, `figures/confirmation/` | {counts.get('ladder', 0)} figures of the "
-        "improvement-ladder rungs and their fresh-repeat confirmation |",
+        f"| `figures/ladder/` | {counts.get('ladder', 0)} figures of the improvement-ladder "
+        "rungs |",
+        *(
+            [
+                f"| `figures/confirmation/` | {counts['confirmation']} figures of the selected "
+                "ladder's fresh-repeat confirmation |"
+            ]
+            if counts.get("confirmation")
+            else []
+        ),
         f"| `figures/audit/` | {counts.get('audit', 0)} E0 day-confound audit figures |",
         f"| `figures/maps/` | {counts.get('maps', 0)} chemical maps (per patty and per cell) |",
         f"| `figures/importance/` | {counts.get('importance', 0)} band-importance curves |",
@@ -331,11 +339,11 @@ def export_outputs(  # noqa: PLR0912 - one pass over every optional evidence typ
                 auxiliary[key] / "importance.png", figures / "importance" / f"{label}.png"
             )
             _copy(auxiliary[key] / "importance.csv", tables / f"importance_{label}.csv")
-    counts["ladder"] = 0
+    counts["ladder"] = counts["confirmation"] = 0
     if report is not None and is_done(report):
         _copy_tree(report, destination / "report")
         for group, runs in _ladder_runs(report).items():
-            counts["ladder"] += _figures_for(runs, figures / group)
+            counts[group] += _figures_for(runs, figures / group)
     else:
         report = None
     copied = {}

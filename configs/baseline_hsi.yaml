@@ -6,3 +6,4 @@ n_boot: 2000
 evaluation:
   protocols: [p1, p2, p3]
   base_seed: 0
+calibration: temperature

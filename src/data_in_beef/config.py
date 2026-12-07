@@ -352,6 +352,10 @@ class BaselineConfig:
     n_boot: int = 2000
     evaluation: EvaluationConfig = dataclasses.field(default_factory=EvaluationConfig)
     source: SourceConfig = dataclasses.field(default_factory=lambda: SourceConfig(kind="hsi_mean"))
+    # B1 (PLS-DA) type probabilities: "none" is the plain softmax of the PLS scores (runs
+    # made before ADR-0014); "temperature" fits one softmax temperature on inner-CV
+    # out-of-fold scores of the training patties. Decisions are identical either way.
+    calibration: Literal["none", "temperature"] = "none"
 
     def __post_init__(self) -> None:
         """Validate settings before starting an evaluation."""

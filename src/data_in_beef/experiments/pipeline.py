@@ -11,6 +11,10 @@ automatically, and every stage downstream of a re-run stage is re-run too.
 After the primary evidence, the fixed improvement ladder, its confirmation, the final
 models and the full report run through :func:`.complete.run_remaining`. Finally, every
 figure and table is exported to a fresh folder under ``outputs/``.
+
+A **fresh** run (``PipelineOptions.fresh``, ADR-0017) reuses nothing: the previous state
+is archived, every selected stage and every ladder run is trained again, and the runs it
+replaces are indexed as superseded. ``full-run`` asks which of the two the user wants.
 """
 
 from __future__ import annotations
@@ -35,11 +39,12 @@ from data_in_beef.config import (
     read_yaml,
 )
 from data_in_beef.errors import ConfigError, DataInBeefError
-from data_in_beef.utils.runs import RunWriter, create_run_dir, is_done
+from data_in_beef.utils.runs import RunWriter, create_run_dir, is_done, record_superseded
 
 __all__ = [
     "STAGES",
     "PipelineOptions",
+    "ReuseSummary",
     "Stage",
     "StageStatus",
     "active_runs",
@@ -47,6 +52,7 @@ __all__ = [
     "flatten_manifest",
     "nest_manifest",
     "plan",
+    "reuse_summary",
     "run_pipeline",
     "stage_keys",
 ]
@@ -66,6 +72,7 @@ class Context:
     config_dir: Path
     device: str
     entries: dict[str, Any] = field(default_factory=dict)
+    workers: int | str = 1
 
     def run(self, key: str) -> Path:
         """Return the completed run recorded for ``key``."""
@@ -139,6 +146,38 @@ class PipelineOptions:
     force: bool = False
     only: frozenset[str] | None = None
     export: bool = True
+    workers: int | str = "auto"
+    fresh: bool = False
+
+
+@dataclass(frozen=True)
+class ReuseSummary:
+    """What reusing earlier results would save, shown before a run starts (ADR-0017)."""
+
+    earlier: str | None  # when the saved pipeline state was last written, if there is one
+    to_run: int  # stages that would (re-)run when earlier results are reused
+    reusable: int  # stages that are up to date or adoptable
+    total: int  # every stage except the always-verified cache check
+
+    def describe(self, *, selected: bool = False) -> tuple[str, str, str]:
+        """Return the context line and the meaning of "reuse" and of "fresh"."""
+        scope = "selected stages" if selected else "stages"
+        earlier = (
+            f"Earlier results were saved on {self.earlier}."
+            if self.earlier
+            else "No earlier full-run state was found; matching ladder runs can still be reused."
+        )
+        after = "" if selected else ", then the ladder, report and export"
+        reuse = (
+            f"{self.to_run} of {self.total} {scope} run{after}. "
+            "Only results that still match the current presets are reused."
+        )
+        fresh = (
+            f"All {self.total} {scope}"
+            + ("" if selected else " and every ladder run")
+            + " are trained again (GPU hours). Earlier runs stay in runs/ and are marked old."
+        )
+        return earlier, reuse, fresh
 
 
 # ----------------------------------------------------------------------------- manifests
@@ -322,7 +361,11 @@ def _baselines(
         from data_in_beef.experiments.baselines import run_baselines  # noqa: PLC0415
 
         runs = run_baselines(
-            ctx.paths, ctx.baseline(preset), protocol, permutation_control=permutation
+            ctx.paths,
+            ctx.baseline(preset),
+            protocol,
+            permutation_control=permutation,
+            workers=ctx.workers,
         )
         result = {}
         for run in runs:
@@ -344,6 +387,7 @@ def _psnet(preset: str, key: str, protocol: Protocol, *, permutation: bool = Fal
             protocol,
             device=ctx.device,
             permutation_control=permutation,
+            workers=ctx.workers,
         )
         return {key: str(run)}
 
@@ -591,6 +635,14 @@ def _outputs_complete(values: dict[str, Any]) -> bool:
     return True
 
 
+def _still_valid(ctx: Context, stage: Stage, outputs: dict[str, Any]) -> bool:
+    try:
+        return stage.accepts(ctx, outputs)
+    except (DataInBeefError, OSError, ValueError, KeyError, TypeError) as err:
+        logger.debug("cannot verify %s: %s", stage.key, err)
+        return False
+
+
 def _status(
     ctx: Context, stage: Stage, recorded: dict[str, Any], adopt: dict[str, Any]
 ) -> StageStatus:
@@ -600,8 +652,13 @@ def _status(
         return StageStatus(stage, "run", "always verified (cheap when the cache is valid)", {})
     if len(mine) == len(stage.outputs) and _outputs_complete(mine):
         if recorded.get(stage.key) == current_inputs:
-            return StageStatus(stage, "done", "complete and up to date", mine)
-        reason = "inputs changed" if stage.key in recorded else "not made by this pipeline"
+            # Reviews have no preset of their own; every other stage must still match its
+            # preset, so a changed preset (e.g. ADR-0014 calibration) re-runs the stage.
+            if stage.accepts is _never or _still_valid(ctx, stage, mine):
+                return StageStatus(stage, "done", "complete and up to date", mine)
+            reason = "its preset changed since it was made"
+        else:
+            reason = "inputs changed" if stage.key in recorded else "not made by this pipeline"
     else:
         reason = "not run yet" if not mine else "incomplete"
     offered = {k: adopt[k] for k in stage.outputs if k in adopt}
@@ -634,6 +691,39 @@ def _not_selected(stage: Stage, only: frozenset[str] | None) -> bool:
     return only is not None and stage.key != "prepare" and stage.key not in only
 
 
+FRESH_REASON = "fresh run requested"
+
+
+def _starting_state(options: PipelineOptions) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the state to start from and, for a fresh run, the entries it replaces.
+
+    A fresh run forgets the outputs of every selected stage (all stages without
+    ``--only``), so each of them is trained again; nothing is deleted from ``runs/``.
+    """
+    state = _load_state(options.state_dir)
+    if not options.fresh:
+        return state, {}
+    selected = {stage.key for stage in STAGES if not _not_selected(stage, options.only)}
+    forgotten = {key for stage in STAGES if stage.key in selected for key in stage.outputs}
+    if options.only is None:
+        forgotten.add("report.full")
+    replaced = {k: v for k, v in state["entries"].items() if k in forgotten}
+    return (
+        {
+            "entries": {k: v for k, v in state["entries"].items() if k not in forgotten},
+            "inputs": {k: v for k, v in state["inputs"].items() if k not in selected},
+            "history": list(state["history"]),
+        },
+        replaced,
+    )
+
+
+def _fresh(status: StageStatus, options: PipelineOptions) -> StageStatus:
+    if options.fresh and status.action in ("run", "rerun") and status.stage.key != "prepare":
+        return StageStatus(status.stage, "run", FRESH_REASON, {})
+    return status
+
+
 def plan(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> list[StageStatus]:
     """Return the action each stage would take, without running anything.
 
@@ -641,12 +731,14 @@ def plan(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> list
     because their inputs will change. With ``options.only``, stages outside the
     selection that would (re-)run are shown as ``skip``.
     """
-    state = _load_state(options.state_dir)
-    ctx = Context(paths, config_dir, options.device, dict(state["entries"]))
-    adopt = flatten_manifest(options.adopt or {})
+    state, _ = _starting_state(options)
+    ctx = Context(
+        paths, config_dir, options.device, dict(state["entries"]), workers=options.workers
+    )
+    adopt = {} if options.fresh else flatten_manifest(options.adopt or {})
     statuses = []
     for stage in STAGES:
-        status = _status(ctx, stage, state["inputs"], adopt)
+        status = _fresh(_status(ctx, stage, state["inputs"], adopt), options)
         if status.action in ("run", "rerun") and _not_selected(stage, options.only):
             status = StageStatus(stage, "skip", f"not selected ({status.reason})", {})
         if status.action in ("run", "rerun") and stage.key != "prepare":
@@ -656,6 +748,25 @@ def plan(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> list
             ctx.entries.update(status.outputs)
         statuses.append(status)
     return statuses
+
+
+def reuse_summary(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> ReuseSummary:
+    """Count what reusing earlier results would save, to ask reuse-or-fresh (ADR-0017)."""
+    from dataclasses import replace  # noqa: PLC0415
+
+    statuses = [
+        s
+        for s in plan(paths, config_dir, replace(options, fresh=False))
+        if s.stage.key != "prepare" and s.action != "skip"
+    ]
+    state_file = options.state_dir / "state.json"
+    earlier = (
+        time.strftime("%Y-%m-%d %H:%M", time.localtime(state_file.stat().st_mtime))
+        if state_file.is_file()
+        else None
+    )
+    to_run = sum(s.action in ("run", "rerun") for s in statuses)
+    return ReuseSummary(earlier, to_run, len(statuses) - to_run, len(statuses))
 
 
 def stage_keys() -> tuple[str, ...]:
@@ -706,7 +817,73 @@ def active_runs(runs_dir: Path) -> list[Path]:
     return active
 
 
-def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> Path | None:
+def _run_path(value: Any) -> Path | None:
+    if isinstance(value, dict):
+        value = value.get("run")
+    if not isinstance(value, str) or value == PENDING or not ("/" in value or "\\" in value):
+        return None
+    return Path(value)
+
+
+def _supersede(
+    runs_dir: Path, previous: dict[str, Any], outputs: dict[str, Any], reason: str
+) -> None:
+    """Index every earlier run that a re-run stage replaced (known issue 14)."""
+    for key, old in previous.items():
+        before, after = _run_path(old), _run_path(outputs.get(key))
+        if before is not None and before.is_dir() and before != after:
+            record_superseded(runs_dir, before, f"{key}: {reason}", after)
+
+
+_LADDER_KEYS = ("ladder", "confirmation_ladder", "confirmation", "final_models")
+
+
+def _run_dirs(value: Any, runs_dir: Path) -> set[Path]:
+    """Collect every run directory under ``runs_dir`` that a manifest value refers to."""
+    found: set[Path] = set()
+    if isinstance(value, dict):
+        for item in value.values():
+            found |= _run_dirs(item, runs_dir)
+    elif isinstance(value, list):
+        for item in value:
+            found |= _run_dirs(item, runs_dir)
+    elif isinstance(value, str) and ("/" in value or "\\" in value):
+        path = Path(value).resolve()
+        if path.parent == runs_dir.resolve() and path.is_dir():
+            found.add(path)
+    return found
+
+
+def _supersede_ladder(runs_dir: Path, state_dir: Path, old_report: Path, new_report: Path) -> None:
+    """Index the ladder runs of a replaced ladder state that the new state does not use."""
+    old_state = state_dir / f"ladder-{old_report.name.removeprefix('full-report-')}"
+    new_state = state_dir / f"ladder-{new_report.name.removeprefix('full-report-')}"
+    try:
+        old = json.loads((old_state / "manifest.json").read_text(encoding="utf-8"))
+        new = json.loads((new_state / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    replaced = _run_dirs({k: old.get(k) for k in _LADDER_KEYS}, runs_dir)
+    replaced |= _run_dirs(old.get("auxiliary", {}).get("attention_maps"), runs_dir)
+    replaced |= _run_dirs(str(old_report), runs_dir)
+    reason = f"ladder state {old_state.name} replaced by {new_state.name}"
+    for run in sorted(replaced - _run_dirs(new, runs_dir)):
+        record_superseded(runs_dir, run, reason, new_report)
+
+
+def _archive_state(state_dir: Path) -> None:
+    """Keep a copy of the state a fresh run starts over from."""
+    state_file = state_dir / "state.json"
+    if state_file.is_file():
+        archive = state_dir / "archive"
+        archive.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        (archive / f"state-{stamp}.json").write_bytes(state_file.read_bytes())
+
+
+def run_pipeline(  # noqa: PLR0912, PLR0915 - one ordered pass with selection, ladder and export
+    paths: PathsConfig, config_dir: Path, options: PipelineOptions
+) -> Path | None:
     """Run every stale stage, the ladder and report, then export everything to ``outputs/``.
 
     With ``options.only``, only the selected stages run (the catalogue/cache check always
@@ -719,7 +896,10 @@ def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions)
         The export folder with every figure and table, or ``None`` without export.
     """
     from data_in_beef.evaluation.export import export_outputs  # noqa: PLC0415
-    from data_in_beef.experiments.complete import run_remaining  # noqa: PLC0415
+    from data_in_beef.experiments.complete import (  # noqa: PLC0415
+        LADDER_RULES,
+        run_remaining,
+    )
 
     state_dir = options.state_dir
     busy = [p for p in active_runs(paths.runs_dir) if p.resolve() != state_dir.resolve()]
@@ -731,12 +911,18 @@ def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions)
         )
     if options.only is not None:
         check_selection(plan(paths, config_dir, options), options.only)
-    state = _load_state(state_dir)
-    ctx = Context(paths, config_dir, options.device, dict(state["entries"]))
-    adopt = flatten_manifest(options.adopt or {})
+    state, replaced = _starting_state(options)
+    if options.fresh:
+        _archive_state(state_dir)
+        _save_state(state_dir, state)
+        logger.info("fresh run: earlier results are not reused (state archived)")
+    ctx = Context(
+        paths, config_dir, options.device, dict(state["entries"]), workers=options.workers
+    )
+    adopt = {} if options.fresh else flatten_manifest(options.adopt or {})
     total = len(STAGES)
     for index, stage in enumerate(STAGES, start=1):
-        status = _status(ctx, stage, state["inputs"], adopt)
+        status = _fresh(_status(ctx, stage, state["inputs"], adopt), options)
         if status.action == "done":
             logger.info("[%d/%d] %s: up to date", index, total, stage.key)
             continue
@@ -749,7 +935,11 @@ def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions)
         else:
             logger.info("[%d/%d] %s: running (%s)", index, total, stage.key, status.reason)
             started = time.perf_counter()
+            previous = {
+                k: ctx.entries.get(k) or adopt.get(k) or replaced.get(k) for k in stage.outputs
+            }
             outputs = stage.execute(ctx)
+            _supersede(paths.runs_dir, previous, outputs, status.reason)
             state["history"].append(
                 {
                     "stage": stage.key,
@@ -766,12 +956,14 @@ def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions)
         state["inputs"][stage.key] = {k: ctx.entries.get(k) for k in stage.inputs}
         _save_state(state_dir, state)
     manifest = nest_manifest(ctx.entries)
-    if options.adopt and options.adopt.get("r1_execution"):
+    if not options.fresh and options.adopt and options.adopt.get("r1_execution"):
         manifest["r1_execution"] = options.adopt["r1_execution"]
     report: Path | None = None
     if options.ladder and options.only is None:
         primary = {k: ctx.entries[k] for k in PRIMARY_OUTPUTS if not k.startswith("reports.")}
-        tag = _digest({"primary": primary, "r1": manifest.get("r1_execution")})[:12]
+        tag = _digest(
+            {"primary": primary, "r1": manifest.get("r1_execution"), "rules": LADDER_RULES}
+        )[:12]
         logger.info("ladder, confirmation, final models and full report (state %s)", tag)
         report = run_remaining(
             paths,
@@ -780,7 +972,12 @@ def run_pipeline(paths: PathsConfig, config_dir: Path, options: PipelineOptions)
             paths.runs_dir / f"full-report-{tag}",
             device=options.device,
             config_dir=config_dir,
+            workers=options.workers,
+            reuse=not options.fresh,
         )
+        previous_report = ctx.entries.get("report.full") or replaced.get("report.full")
+        if isinstance(previous_report, str) and Path(previous_report).resolve() != report.resolve():
+            _supersede_ladder(paths.runs_dir, state_dir, Path(previous_report), report)
         ctx.entries["report.full"] = str(report)
         state["entries"] = ctx.entries
         _save_state(state_dir, state)

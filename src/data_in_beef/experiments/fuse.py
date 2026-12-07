@@ -61,11 +61,19 @@ def blend_tables(a: pd.DataFrame, b: pd.DataFrame, weight: float) -> pd.DataFram
     return pd.concat([a[TRUTH], predicted.decisions().drop(columns="code")], axis=1)
 
 
+# Weight of model A, in tie-break order: equal weight first, then the closest to it
+# (ADR-0014 adds the single-model ends 0 and 1 to the original 0.25/0.5/0.75 grid).
+WEIGHT_GRID = (0.5, 0.25, 0.75, 0.0, 1.0)
+
+
 def inner_weight(validation_a: pd.DataFrame, validation_b: pd.DataFrame) -> float:
-    """Choose among fixed weights using only paired inner-validation log-loss."""
-    # Equal weight wins an exact tie, without consulting either test table.
+    """Choose a fixed weight using only paired inner-validation log-loss.
+
+    Log-loss is meaningful only for calibrated probabilities: B1 runs therefore use the
+    temperature calibration of ADR-0014. Exact ties keep the earlier grid entry.
+    """
     return min(
-        (0.5, 0.25, 0.75),
+        WEIGHT_GRID,
         key=lambda w: t1_metrics(blend_tables(validation_a, validation_b, w))["t1_log_loss"],
     )
 

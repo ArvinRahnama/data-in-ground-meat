@@ -5,8 +5,10 @@ section 9) is registered here. A command without a handler is specified but not 
 yet: it exits with ``EXIT_NOT_IMPLEMENTED`` and names the milestone that delivers it
 (``documentation/08-implementation-plan.md``).
 
-``full-run`` runs the whole project end to end and resumes where it stopped; ``status``
-shows what it would do; ``export`` copies every figure and table into ``outputs/``.
+``full-run`` runs the whole project end to end and resumes where it stopped; before it
+starts, it asks whether to reuse earlier results or start a fresh run (``--reuse`` or
+``--fresh`` answer in advance, ADR-0017). ``status`` shows what it would do; ``export``
+copies every figure and table into ``outputs/``.
 Without a command, an interactive terminal opens the arrow-key menu (:mod:`.menu`).
 """
 
@@ -32,7 +34,7 @@ from data_in_beef.config import (
     load_paths,
     read_yaml,
 )
-from data_in_beef.errors import DataInBeefError
+from data_in_beef.errors import ConfigError, DataInBeefError
 from data_in_beef.utils.logging_setup import LOG_LEVELS, configure_logging
 
 if TYPE_CHECKING:
@@ -59,6 +61,10 @@ DEFAULT_PATHS_FILE = Path("configs/paths.yaml")
 DEFAULT_CONFIG_DIR = Path("configs")
 DEFAULT_STATE_DIR = Path("runs/full-run")
 DEFAULT_OUTPUTS_DIR = Path("outputs")
+# Commands that can run for hours: they keep the computer awake and run at full speed.
+LONG_RUNNING = frozenset({"full-run", "evaluate", "sensitivity", "train-final", "audit", "menu"})
+# Native threads of the main process; PSNet speed does not improve beyond this (issue 10).
+MAIN_PROCESS_THREADS = 4
 
 PROTOCOLS = ("p1", "p2", "p3")
 DEVICES = ("auto", "cuda", "cpu")
@@ -194,6 +200,28 @@ def _evaluate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--reference-run", type=Path, help="completed PSNet P1 run for aggregation ablation A5"
     )
+    _workers_argument(parser)
+
+
+def _workers(value: str) -> int | str:
+    """Parse ``--workers``: ``auto`` or a positive number of parallel fold processes."""
+    if value == "auto":
+        return value
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError("use 'auto' or a positive integer")
+    return int(value)
+
+
+def _workers_argument(parser: argparse.ArgumentParser) -> None:
+    """Register ``--workers``."""
+    parser.add_argument(
+        "--workers",
+        type=_workers,
+        default="auto",
+        metavar="N|auto",
+        help="parallel fold processes (default: auto; 6 on a GPU, a quarter of the CPUs "
+        "otherwise; 1 runs every fold in this process)",
+    )
 
 
 def _handle_evaluate(args: argparse.Namespace) -> int:
@@ -217,6 +245,7 @@ def _handle_evaluate(args: argparse.Namespace) -> int:
             repeats=args.repeats,
             permutation_control=args.permutation_control,
             log_level=args.log_level,
+            workers=args.workers,
         )
         print(f"evaluation: {run}")
         return EXIT_OK
@@ -230,6 +259,7 @@ def _handle_evaluate(args: argparse.Namespace) -> int:
         repeats=args.repeats,
         permutation_control=args.permutation_control,
         log_level=args.log_level,
+        workers=args.workers,
     )
     for run in runs:
         print(f"evaluation: {run}")
@@ -291,6 +321,19 @@ def _pipeline_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="DIR",
         help=f"experiment presets (default: {DEFAULT_CONFIG_DIR.as_posix()})",
     )
+    reuse = parser.add_mutually_exclusive_group()
+    reuse.add_argument(
+        "--reuse",
+        action="store_true",
+        help="reuse earlier results that are still valid: only missing or outdated stages and "
+        "ladder runs are trained (answers the reuse-or-fresh question in advance)",
+    )
+    reuse.add_argument(
+        "--fresh",
+        action="store_true",
+        help="reuse nothing: every (selected) stage and every ladder run is trained again; "
+        "earlier runs stay in runs/ and are marked old",
+    )
 
 
 def _full_run_arguments(parser: argparse.ArgumentParser) -> None:
@@ -328,6 +371,7 @@ def _full_run_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--no-export", action="store_true", help="do not export figures and tables at the end"
     )
+    _workers_argument(parser)
 
 
 def _pipeline_options(args: argparse.Namespace) -> PipelineOptions:
@@ -344,6 +388,8 @@ def _pipeline_options(args: argparse.Namespace) -> PipelineOptions:
         force=getattr(args, "force", False),
         only=frozenset(args.only) if getattr(args, "only", None) else None,
         export=not getattr(args, "no_export", False),
+        workers=getattr(args, "workers", "auto"),
+        fresh=getattr(args, "fresh", False),
     )
 
 
@@ -362,14 +408,50 @@ def _print_plan(statuses: Sequence[StageStatus]) -> None:
     )
 
 
+def _ask_fresh(args: argparse.Namespace, options: PipelineOptions) -> bool | None:
+    """Ask whether to start fresh; ``None`` means the user cancelled (ADR-0017)."""
+    from data_in_beef.experiments.pipeline import reuse_summary  # noqa: PLC0415
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ConfigError(
+            "full-run asks whether to reuse earlier results; without a terminal, "
+            "answer in advance with --reuse or --fresh"
+        )
+    summary = reuse_summary(_paths(args), args.config_dir, options)
+    earlier, reuse, fresh = summary.describe(selected=options.only is not None)
+    print(earlier)
+    print(f"  1) Reuse earlier results: {reuse}")
+    print(f"  2) Fresh run: {fresh}")
+    while True:
+        try:
+            answer = input("Reuse earlier results? [1 = reuse, 2 = fresh, q = cancel]: ")
+        except EOFError:
+            return None
+        answer = answer.strip().lower()
+        if answer in ("1", "r", "reuse", "y", "yes"):
+            return False
+        if answer in ("2", "f", "fresh"):
+            return True
+        if answer in ("q", "quit", "cancel"):
+            return None
+
+
 def _handle_full_run(args: argparse.Namespace) -> int:
     """Run (or resume) the whole project and export every figure and table."""
     from data_in_beef.experiments.pipeline import plan, run_pipeline  # noqa: PLC0415
 
     options = _pipeline_options(args)
+    if options.fresh and options.adopt is not None:
+        raise ConfigError("--adopt offers earlier runs for reuse; it cannot be used with --fresh")
     if args.dry_run:
         _print_plan(plan(_paths(args), args.config_dir, options))
         return EXIT_OK
+    if not (args.reuse or args.fresh):
+        fresh = _ask_fresh(args, options)
+        if fresh is None:
+            print("cancelled; nothing was run")
+            return EXIT_OK
+        options = dataclasses.replace(options, fresh=fresh, adopt=None if fresh else options.adopt)
     destination = run_pipeline(_paths(args), args.config_dir, options)
     done = "selected stages complete" if options.only else "full run complete"
     if destination is None:
@@ -485,9 +567,9 @@ def _handle_runs(args: argparse.Namespace) -> int:
             f"{run.metrics[k]:.3f}" if k in run.metrics else ""
             for k in ("t1_balanced_accuracy", "t2_rmse", "t3_macro_f1")
         ]
-        done = "yes" if run.done else "no"
+        done = "old" if run.superseded else "yes" if run.done else "no"
         print(f"{run.name:58}  {done:4}  {cells[0]:>10}  {cells[1]:>7}  {cells[2]:>6}")
-    print(f"{len(runs)} runs")
+    print(f"{len(runs)} runs (done: old = superseded, see runs/superseded.json)")
     return EXIT_OK
 
 
@@ -775,6 +857,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return EXIT_NOT_IMPLEMENTED
     try:
+        if command.name in LONG_RUNNING:
+            from data_in_beef.utils.runtime import keep_awake, prepare_process  # noqa: PLC0415
+
+            prepare_process(MAIN_PROCESS_THREADS)
+            with keep_awake():
+                return command.handler(args)
         return command.handler(args)
     except DataInBeefError as err:
         logger.error("%s: %s", type(err).__name__, err)

@@ -15,6 +15,7 @@ These documents are the specification of the project. Code must follow them. Whe
 | 07 | [Coding standards](07-coding-standards.md) | How must the code be written, tested and committed? |
 | 08 | [Implementation plan](08-implementation-plan.md) | In which order do we build it, and when is each step done? |
 | ADR | [Architecture decision records](adr/README.md) | Why were the key decisions taken? |
+| — | [Known issues](known-issues.md) | What is wrong or unresolved, with evidence and proposed fixes? |
 
 ## Conventions used in these documents
 

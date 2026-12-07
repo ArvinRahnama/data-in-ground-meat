@@ -8,7 +8,8 @@ from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.special import softmax
+from scipy.optimize import minimize_scalar
+from scipy.special import log_softmax, softmax
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.decomposition import PCA
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -54,6 +55,7 @@ class SelectedPipeline:
     pipeline: Any
     task: Task
     details: dict[str, Any]
+    temperature: float = 1.0
 
     def predict(
         self, spectra: NDArray[np.float64], occlusion: tuple[int, int] | None = None
@@ -77,7 +79,41 @@ class SelectedPipeline:
             aligned = np.zeros((len(spectra), count), dtype=np.float64)
             aligned[:, np.asarray(estimator.classes_, dtype=int)] = values
             return aligned
-        return np.asarray(softmax(estimator.predict(spectra), axis=1), dtype=np.float64)
+        # Checkpoints saved before ADR-0014 have no temperature field.
+        temperature = getattr(self, "temperature", 1.0)
+        scores = np.asarray(estimator.predict(spectra), dtype=np.float64)
+        return np.asarray(softmax(scores / temperature, axis=1), dtype=np.float64)
+
+
+_LOG_TEMPERATURE_BOUNDS = (-6.0, 3.0)  # temperatures from 0.0025 to 20
+
+
+def fit_temperature(scores: NDArray[np.float64], target: NDArray[np.float64]) -> float:
+    """Return the softmax temperature that minimises the log-loss of out-of-fold scores."""
+    labels = target.astype(int)
+
+    def loss(log_temperature: float) -> float:
+        logp = log_softmax(scores / np.exp(log_temperature), axis=1)
+        return float(-logp[np.arange(len(labels)), labels].mean())
+
+    result = minimize_scalar(loss, bounds=_LOG_TEMPERATURE_BOUNDS, method="bounded")
+    return float(np.exp(result.x))
+
+
+def _out_of_fold_scores(
+    spectra: NDArray[np.float64],
+    target: NDArray[np.float64],
+    folds: list[tuple[NDArray[np.int64], NDArray[np.int64]]],
+    components: int,
+    window: int,
+) -> NDArray[np.float64]:
+    """Raw PLS-DA scores of every training row from the inner fold that held it out."""
+    scores = np.empty((len(target), 4), dtype=np.float64)
+    for train, test in folds:
+        model = _pipeline("b1", components, window)
+        model.fit(spectra[train], _target(target[train], "b1"))
+        scores[test] = np.asarray(model.predict(spectra[test]), dtype=np.float64)
+    return scores
 
 
 def _inner_folds(
@@ -210,6 +246,10 @@ def select_pipeline(  # noqa: PLR0913, PLR0917 - explicit data, provenance and c
     best = int(np.argmax(scores)) + 1
     model = _pipeline(task, best, config.sg_window)
     model.fit(spectra, _target(target, task))
+    temperature = 1.0
+    if task == "b1" and config.calibration == "temperature":
+        oof = _out_of_fold_scores(spectra, target, folds, best, config.sg_window)
+        temperature = fit_temperature(oof, target)
     details = {
         "components": best,
         "strategy": strategy,
@@ -220,5 +260,6 @@ def select_pipeline(  # noqa: PLR0913, PLR0917 - explicit data, provenance and c
             {"train": [codes[i] for i in train], "test": [codes[i] for i in test]}
             for train, test in folds
         ],
+        "temperature": temperature,
     }
-    return SelectedPipeline(model, task, details)
+    return SelectedPipeline(model, task, details, temperature)

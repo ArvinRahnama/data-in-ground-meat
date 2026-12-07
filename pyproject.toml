@@ -70,7 +70,7 @@ files = ["src"]
 
 [[tool.mypy.overrides]]
 # Third-party packages without type information.
-module = ["scipy.*", "sklearn.*"]
+module = ["scipy.*", "sklearn.*", "threadpoolctl"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- pytest (07 section 8)

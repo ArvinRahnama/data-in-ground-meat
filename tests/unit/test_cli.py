@@ -204,3 +204,56 @@ def test_no_command_opens_the_menu_only_in_a_terminal(monkeypatch: pytest.Monkey
     assert main(["--log-level", "DEBUG", "menu"]) == EXIT_OK
     assert calls[0]["base_args"] == []
     assert calls[1]["base_args"] == ["--log-level", "DEBUG"]
+
+
+def _fake_pipeline(monkeypatch: pytest.MonkeyPatch, *, terminal: bool) -> list[object]:
+    from data_in_beef.experiments import pipeline  # noqa: PLC0415
+
+    started: list[object] = []
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+    monkeypatch.setattr(
+        pipeline, "reuse_summary", lambda *a, **k: pipeline.ReuseSummary(None, 2, 0, 2)
+    )
+    monkeypatch.setattr(
+        pipeline, "run_pipeline", lambda paths, config_dir, options: started.append(options)
+    )
+    return started
+
+
+@pytest.mark.parametrize(("answers", "fresh"), [(["9", "1"], False), (["fresh"], True)])
+def test_full_run_asks_whether_to_reuse_earlier_results(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answers: list[str],
+    fresh: bool,
+) -> None:
+    started = _fake_pipeline(monkeypatch, terminal=True)
+    typed = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda prompt: next(typed))
+    assert main(["full-run", "--state", "s", "--no-export"]) == EXIT_OK
+    assert [options.fresh for options in started] == [fresh]  # type: ignore[attr-defined]
+    assert "Fresh run" in capsys.readouterr().out
+
+
+def test_full_run_needs_an_answer_without_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    started = _fake_pipeline(monkeypatch, terminal=False)
+    assert main(["full-run", "--state", "s"]) == EXIT_FAILURE
+    assert "--reuse or --fresh" in caplog.text
+    assert main(["full-run", "--state", "s", "--fresh", "--no-export"]) == EXIT_OK
+    assert main(["full-run", "--state", "s", "--fresh", "--adopt", "configs/full_run.yaml"]) == (
+        EXIT_FAILURE
+    )
+    assert [options.fresh for options in started] == [True]  # type: ignore[attr-defined]
+    with pytest.raises(SystemExit) as excinfo:
+        main(["full-run", "--reuse", "--fresh"])
+    assert excinfo.value.code == 2
+
+
+def test_cancelling_the_question_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = _fake_pipeline(monkeypatch, terminal=True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "q")
+    assert main(["full-run", "--state", "s"]) == EXIT_OK
+    assert started == []

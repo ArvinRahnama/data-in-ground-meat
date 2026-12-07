@@ -24,12 +24,15 @@ from data_in_beef.errors import ConfigError
 
 __all__ = [
     "DONE_FILE",
+    "SUPERSEDED_FILE",
     "RunWriter",
     "capture_environment",
     "create_run_dir",
     "is_done",
     "read_run_json",
     "read_run_table",
+    "read_superseded",
+    "record_superseded",
 ]
 
 DONE_FILE = "DONE"
@@ -145,6 +148,35 @@ class RunWriter:
         (self.path / DONE_FILE).write_text(
             datetime.now().isoformat(timespec="seconds"), encoding="utf-8"
         )
+
+
+SUPERSEDED_FILE = "superseded.json"
+
+
+def read_superseded(runs_dir: Path) -> dict[str, dict[str, str]]:
+    """Return the superseded-run index of ``runs_dir``: run name -> reason and successor."""
+    path = runs_dir / SUPERSEDED_FILE
+    if not path.is_file():
+        return {}
+    value = json.loads(path.read_text(encoding="utf-8"))
+    return value if isinstance(value, dict) else {}
+
+
+def record_superseded(runs_dir: Path, run: Path, reason: str, replaced_by: Path | None) -> None:
+    """Add a run to the index of superseded runs; the run itself stays unchanged.
+
+    Completed runs are immutable, so the mark lives in ``runs/superseded.json``.
+    """
+    index = read_superseded(runs_dir)
+    index[run.name] = {
+        "reason": reason,
+        "replaced_by": replaced_by.name if replaced_by is not None else "",
+        "recorded": datetime.now().isoformat(timespec="seconds"),
+    }
+    target = runs_dir / SUPERSEDED_FILE
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text(json.dumps(index, indent=2, sort_keys=True), encoding="utf-8")
+    temporary.replace(target)
 
 
 def is_done(path: Path) -> bool:

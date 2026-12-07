@@ -67,8 +67,8 @@ def test_fusion_and_validation_only_weight_selection(psnet_data, tmp_path, monke
     perfect = validation.copy()
     for label in ("C", "PP", "SP", "CP"):
         perfect[f"p_{label}"] = (perfect.true_type == label).astype(float)
-    assert fuse.inner_weight(perfect, validation) == 0.75
-    assert fuse.inner_weight(validation, perfect) == 0.25
+    assert fuse.inner_weight(perfect, validation) == 1.0  # ADR-0014 grid includes the ends
+    assert fuse.inner_weight(validation, perfect) == 0.0
     bad = perfect.copy()
     bad.loc[0, "true_type"] = "invalid"
     with pytest.raises(ConfigError, match="truth"):

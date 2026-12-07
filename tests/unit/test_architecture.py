@@ -52,6 +52,7 @@ TORCH_ALLOWED = (
     "inference",
     "interpretation",
     "utils.seeding",
+    "utils.runtime",
 )
 
 

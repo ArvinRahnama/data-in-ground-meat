@@ -267,6 +267,8 @@ accuracy against 85.08% for a single network, so it is no gain.
 then climbs R2–R4 under the stop rule, runs the confirmation repeats and writes
 Table H. See [Evaluation §22](05-evaluation-protocol.md#22-primary-review-and-improvement-ladder-e9).
 
+The first full ladder (2026-12-07) ran all four rungs and missed the targets. [ADR-0014](adr/0014-ladder-revision-and-calibrated-stacking.md) revises the rules: rungs extend the best configuration so far, B1 is calibrated for stacking, G7 is an aim, and an exhausted ladder is reported without confirmation. The next `full-run` re-runs R2–R4 under these rules and reuses the R1 runs. See [known issues](known-issues.md).
+
 **Trigger:** after M7, `report` shows a missed target among G1–G8 ([05 §11](05-evaluation-protocol.md#11-targets-against-the-published-results)), or H1 fails. Otherwise skip this milestone and record "not triggered" in the report.
 
 **Tasks:**

@@ -19,6 +19,7 @@ from data_in_beef.models.psnet import PSNet, resolve_device
 from data_in_beef.splits import folds_digest, load_folds, make_folds, save_folds
 from data_in_beef.training.trainer import train_fold
 from data_in_beef.utils.logging_setup import configure_logging
+from data_in_beef.utils.parallel import resolve_workers
 from data_in_beef.utils.runs import RunWriter, create_run_dir
 
 __all__ = ["run_psnet"]
@@ -33,6 +34,7 @@ def run_psnet(  # noqa: PLR0913 - explicit CLI options
     repeats: int | None = None,
     permutation_control: bool = False,
     log_level: str = "INFO",
+    workers: int | str = 1,
 ) -> Path:
     """Evaluate PSNet with saved folds, paired label permutation and full provenance."""
     selected_device = str(resolve_device(device))
@@ -81,6 +83,7 @@ def run_psnet(  # noqa: PLR0913 - explicit CLI options
             task=config.training.task,
             save_models=True,
             save_instance_outputs=config.evaluation.save_instance_outputs,
+            workers=resolve_workers(workers, len(folds), gpu=selected_device.startswith("cuda")),
             extra_environment={
                 "cache_digest": cache.digest,
                 "original_catalog_digest": cache.catalog.digest(),

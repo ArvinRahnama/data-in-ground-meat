@@ -111,6 +111,14 @@ class DatasetCache:
     micronir_wavelengths_nm: NDArray[np.float64]
     manifest: dict[str, Any]
 
+    def __reduce__(self) -> tuple[Any, tuple[str]]:
+        """Pickle as "reopen this directory", so worker processes share the memory maps.
+
+        Copying the arrays would send the whole pixel cache to every worker. The parent
+        already verified the cache, so workers reopen it without hashing it again.
+        """
+        return (_reopen_verified, (str(self.root),))
+
     @property
     def digest(self) -> str:
         """Return a digest identifying the cache content (hash of the manifest file digests)."""
@@ -278,6 +286,11 @@ def _read_ranges(path: Path) -> dict[str, tuple[int, int]]:
         str(c): (int(a), int(b))
         for c, a, b in zip(table["code"], table["start"], table["stop"], strict=True)
     }
+
+
+def _reopen_verified(root: str) -> DatasetCache:
+    """Reopen a cache that the parent process has already verified."""
+    return open_cache(Path(root), verify=False)
 
 
 def open_cache(cache_dir: Path, *, verify: bool = True) -> DatasetCache:

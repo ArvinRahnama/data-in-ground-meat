@@ -26,15 +26,20 @@ from data_in_beef.training.trainer import train_final
 from data_in_beef.utils.runs import RunWriter, capture_environment, create_run_dir, read_run_json
 
 
-def run_selected_final(
+def run_selected_final(  # noqa: PLR0913, PLR0915 - explicit selected setup and provenance
     paths: PathsConfig,
     config: PSNetConfig,
     steps: Sequence[dict[str, Any]],
     instrument: str,
     *,
     device: str = "auto",
+    setup: dict[str, Any] | None = None,
 ) -> Path:
-    """Fit the selected cumulative method on all patties, without reporting new scores."""
+    """Fit the selected method on all patties, without reporting new scores.
+
+    ``setup`` is the selected rung's recorded configuration (ADR-0014). Without it the
+    former cumulative ladder is assumed: R2+ bin, R3+ add attention, R4 stacks.
+    """
     if not steps or steps[0]["rung"] != "R1":
         raise ConfigError("final selection requires its complete confirmation chain")
     cache = open_cache(paths.cache_dir)
@@ -58,9 +63,11 @@ def run_selected_final(
         if report.log is not None:
             logs.append(report.log.assign(member=member, stage="encoder"))
     rung = steps[-1]["rung"]
-    ensemble.binned = rung != "R1"
-    if rung in ("R3", "R4"):
-        attention_reference = Path(steps[2][instrument]["p1"])
+    if setup is None:
+        setup = {"binned": rung != "R1", "attention": rung in ("R3", "R4"), "stack": rung == "R4"}
+    ensemble.binned = bool(setup["binned"])
+    if setup["attention"]:
+        attention_reference = Path(next(s for s in steps if s["rung"] == "R3")[instrument]["p1"])
         attention_epochs = int(
             np.median(
                 [
@@ -99,7 +106,9 @@ def run_selected_final(
     ensemble.save(run.file("ensemble.pt"))
     baseline_source = SourceConfig(kind="hsi_mean" if instrument == "hsi" else "micronir_mean")
     baseline_config = BaselineConfig(
-        source=baseline_source, sg_window=15 if instrument == "hsi" else 7
+        source=baseline_source,
+        sg_window=15 if instrument == "hsi" else 7,
+        calibration="temperature",
     )
     mean_source = make_source(cache, **asdict(baseline_source))
     full_fold = Fold("p1", 0, 0, tuple(cache.catalog.codes), (), ())
@@ -109,12 +118,13 @@ def run_selected_final(
         baseline.save(run.file(f"{kind}.pkl"))
         run.write_json(f"{kind}_fit.json", report.details)
     weight = 1.0
-    if rung == "R4":
+    if setup["stack"]:
         selected = read_run_json(Path(steps[-1][instrument]["p1"]), "weights.json")["folds"]
         weight = float(np.median([f["weight_a"] for f in selected]))
     bundle = {
         "model": "selected_psnet",
         "rung": rung,
+        "setup": setup,
         "ensemble": "ensemble.pt",
         "baseline": "b1.pkl",
         "baseline_source": asdict(baseline_source),

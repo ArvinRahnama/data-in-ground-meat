@@ -101,7 +101,7 @@ These reproduce the reference study's models in Python ([ADR-0004](adr/0004-pyth
 
 | ID | Task | Pipeline | Tuned in inner CV |
 |---|---|---|---|
-| **B1** | T1 | SG 2nd derivative (w = 15, p = 2) → SNV → mean centring → PLS-DA: `PLSRegression(scale=False)` on one-hot Y, predict argmax | LV 1–20, max balanced accuracy, ties → fewer LV |
+| **B1** | T1 | SG 2nd derivative (w = 15, p = 2) → SNV → mean centring → PLS-DA: `PLSRegression(scale=False)` on one-hot Y, predict argmax; probabilities `softmax(scores / T)` with `T` fitted on inner-CV out-of-fold scores of the training patties ([ADR-0014](adr/0014-ladder-revision-and-calibrated-stacking.md)) | LV 1–20, max balanced accuracy, ties → fewer LV |
 | **B2** | T1 | SG 1st derivative (w = 15, p = 2) → mean centring → PCA → LDA | PCs 1–20 |
 | **B3** | T2 | Per protein *p*: SG 1st derivative → mean centring → PLSR trained on protein-*p* patties and controls (levels 0–6) | LV 1–20, min RMSE |
 | **RH** | T1 and T3 | Reference hierarchy. Node 1 = B2. Node 2 = per-protein PLS-DA `<=3%` vs `>3%` (1st derivative + MC). Level, for T2, from B3. | as above |
@@ -241,7 +241,7 @@ The project goal is to **beat the reference study** (León-Ecay et al., *Food Co
 | G4 | Within-protein compliance (hierarchy node 2) | microNIR | PP 94.44 %, SP 94.44 %, CP 100 % | **≥ 95 %** for every protein |
 | G5 | Per-protein T3 (C, `<=3%`, `>3%`) | HSI | 100 % for PP, SP and CP (LDA, best pre-processing) | **≥ 97 %** for every protein |
 | G6 | Per-protein T3 (C, `<=3%`, `>3%`) | microNIR | > 89.42 % overall; LDA 100 % for SP and CP | **≥ 97 %** for every protein |
-| G7 | T2 level: RMSE, RPD | both | not reported | new result; aim RPD ≥ 3 |
+| G7 | T2 level: RMSE, RPD | both | not reported | new result; aim RPD ≥ 3 (an aim: reported, never a ladder trigger; [ADR-0014](adr/0014-ladder-revision-and-calibrated-stacking.md)) |
 | G8 | T0 sensitivity on 1 % patties | both | "1 % detectable", with no per-level figure | **≥ 0.80** (H4); aim ≥ 0.95 |
 
 **How the targets were set:**
@@ -268,12 +268,12 @@ The project goal is to **beat the reference study** (León-Ecay et al., *Food Co
 | R1 | **Seed ensemble**: 5 PSNets per fold, outputs averaged | nothing (fixed at 5 members) |
 | R2 | **Binned test-time inference**: predict on means of 4 random pixels, averaged over 4 draws | nothing |
 | R3 | **Attention pooling head** (multiple-instance learning) fine-tuned on the PSNet encoder | early stopping on inner validation only |
-| R4 | **Stacking with the reference model**: `w · PSNet + (1 − w) · B1/B3` | `w ∈ {0.25, 0.5, 0.75}`, per fold, by inner-validation log-loss |
+| R4 | **Stacking with the reference model**: `w · PSNet + (1 − w) · B1/B3` | `w ∈ {0, 0.25, 0.5, 0.75, 1}`, per fold, by inner-validation log-loss on calibrated B1 probabilities (ADR-0014) |
 
 **Rules:**
 
-1. **Trigger.** A rung is run only if the configuration before it misses at least one target of §11 or H1. Rungs are cumulative: R2 includes R1, and so on.
-2. **Stop.** Stop at the first rung that meets all targets. Never climb further "to see if it gets better".
+1. **Trigger.** A rung is run only if the best configuration so far misses at least one target of §11 (aims excluded) or H1. Each rung extends the best configuration so far, not simply the rung before it ([ADR-0014](adr/0014-ladder-revision-and-calibrated-stacking.md)). "Best" means the highest inner-validation T1 balanced accuracy, averaged over the rung's P1 and P2 runs and chosen per instrument; log-loss breaks exact ties only ([ADR-0016](adr/0016-rung-comparison-by-inner-accuracy.md)).
+2. **Stop.** Stop at the first rung that meets all targets. Never climb further "to see if it gets better". If all four rungs run and the best configuration still misses a target, the ladder is **exhausted**. Nothing is selected or confirmed, and the primary results remain the headline ([ADR-0014](adr/0014-ladder-revision-and-calibrated-stacking.md)).
 3. **Report everything.** Every rung that was run is reported in Table H, including those that did not help.
 4. **No test peeking.** No choice inside a rung may use outer test patties.
 5. **Confirmation.** Choosing the rung uses outer-fold results, so the selected configuration is re-evaluated on **fresh repeats**: P1 repeats 5–9 and P2 seeds 10–19.

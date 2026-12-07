@@ -6,6 +6,7 @@ import pytest
 
 from data_in_beef import menu
 from data_in_beef.config import PathsConfig
+from data_in_beef.experiments import pipeline
 from data_in_beef.experiments.outputs import describe_presets
 from data_in_beef.menu import (
     BACK,
@@ -21,6 +22,15 @@ from data_in_beef.menu import (
 )
 
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
+
+
+@pytest.fixture(autouse=True)
+def _summary(monkeypatch):
+    """The reuse-or-fresh question counts stages; keep it independent of real runs."""
+    summary = pipeline.ReuseSummary("2026-12-07 14:56", 3, 66, 69)
+    monkeypatch.setattr(pipeline, "reuse_summary", lambda *a, **k: summary)
+
+
 CHOICES = [Choice("First", "a"), Choice("Second", "b", "hint b"), Choice("Third", "c")]
 
 
@@ -117,7 +127,7 @@ def test_full_run_shows_the_plan_then_starts_only_after_confirmation(tmp_path):
         *_main("full"),
         DOWN,  # GPU
         ENTER,
-        ENTER,  # reuse configs/full_run.yaml: yes
+        ENTER,  # reuse earlier results (with configs/full_run.yaml)
         DOWN,  # ladder: no
         ENTER,
         "x",  # any key after the plan
@@ -126,23 +136,30 @@ def test_full_run_shows_the_plan_then_starts_only_after_confirmation(tmp_path):
         "x",  # any key after the run
         "q",  # quit from the main menu (the cursor stays on the last action)
     ]
-    dispatch = _menu(tmp_path, keys)
+    term = terminal(*keys)
+    paths = PathsConfig(tmp_path / "data", tmp_path / "cache", tmp_path / "runs")
+    dispatch = Recorder()
+    run_menu(dispatch, paths, config_dir=CONFIGS, state_dir=tmp_path / "state", terminal=term)
+    reuse = ["--reuse", "--adopt", "configs/full_run.yaml"]
     assert dispatch.calls == [
-        ["full-run", "--dry-run", "--adopt", "configs/full_run.yaml", "--no-ladder"],
-        ["full-run", "--device", "cuda", "--adopt", "configs/full_run.yaml", "--no-ladder"],
+        ["full-run", "--dry-run", *reuse, "--no-ladder"],
+        ["full-run", "--device", "cuda", *reuse, "--no-ladder"],
     ]
+    text = "".join(term.screen)
+    assert "Use earlier results or start a fresh run?" in text
+    assert "3 of 69 stages run" in text
 
 
 def test_declining_the_full_run_runs_nothing_but_the_plan(tmp_path):
-    keys = [*_main("full"), ENTER, DOWN, ENTER, ENTER, "x", ENTER, "q"]
+    keys = [*_main("full"), ENTER, DOWN, ENTER, ENTER, "x", ENTER, "q"]  # fresh, then "No"
     dispatch = _menu(tmp_path, keys)
-    assert dispatch.calls == [["full-run", "--dry-run"]]
+    assert dispatch.calls == [["full-run", "--dry-run", "--fresh"]]
 
 
 def test_selected_stages_become_an_only_list(tmp_path):
     keys = [
         *_main("stages"),
-        DOWN,  # do not reuse the manifest
+        DOWN,  # fresh: the ticked stages are trained again
         ENTER,
         SPACE,  # tick the first listed stage (audit)
         DOWN,
@@ -163,6 +180,7 @@ def test_selected_stages_become_an_only_list(tmp_path):
             "baselines-hsi-p1",
             "--device",
             "auto",
+            "--fresh",
             "--no-export",
         ]
     ]
@@ -202,7 +220,7 @@ def test_baseline_p1_can_run_as_permutation_control(tmp_path):
 
 def test_simple_actions_and_interruptions(tmp_path):
     # The cursor stays on the last action: one step down from "doctor" is "status".
-    dispatch = _menu(tmp_path, [*_main("doctor"), "x", DOWN, ENTER, ENTER, "x", "q"])
+    dispatch = _menu(tmp_path, [*_main("doctor"), "x", DOWN, ENTER, "x", "q"])
     assert dispatch.calls == [["doctor"], ["status", "--adopt", "configs/full_run.yaml"]]
 
     def interrupted(argv: list[str]) -> int:
@@ -232,6 +250,6 @@ def test_unfinished_runs_require_an_explicit_choice(tmp_path):
     (busy / "run.log").write_text("epoch 1", encoding="utf-8")
     start = [*_main("full"), ENTER, DOWN, ENTER, ENTER, "x", UP, ENTER]
     waited = _menu(tmp_path, [*start, ENTER, "q"])  # "still running: wait"
-    assert waited.calls == [["full-run", "--dry-run"]]
+    assert waited.calls == [["full-run", "--dry-run", "--fresh"]]
     forced = _menu(tmp_path, [*start, DOWN, ENTER, "x", "q"])  # "interrupted: start anyway"
-    assert forced.calls[-1] == ["full-run", "--device", "auto", "--force"]
+    assert forced.calls[-1] == ["full-run", "--device", "auto", "--fresh", "--force"]

@@ -10,10 +10,13 @@ from PIL import Image
 
 from data_in_beef.errors import ConfigError
 from data_in_beef.evaluation import reporting
+from data_in_beef.evaluation.metrics import compute_metrics
 from data_in_beef.evaluation.research import (
     _encoded,
     _weighted_score,
     hypothesis_table,
+    inner_balanced_accuracy,
+    inner_log_loss,
     ladder_trigger,
     paired_bootstrap,
     paired_ttest,
@@ -204,22 +207,54 @@ def test_report_rejects_missing_dependencies_and_bad_predictions(report_manifest
         reporting.read_predictions(path)
 
 
-def test_confirmation_report_retains_every_rung(report_manifest, tmp_path):
+def test_exhausted_ladder_reports_every_rung_without_confirmation(report_manifest, tmp_path):
     report_manifest["auxiliary"]["attention_maps"] = report_manifest["auxiliary"]["maps"]
     base = report_manifest["models"]["b1_hsi"]
     report_manifest["models"]["psnet_hsi"] = base
+    setup = {"base": None, "binned": False, "attention": False, "stack": False}
     report_manifest["ladder"] = [
-        {"rung": f"R{i}", "hsi": base, "micronir": base} for i in range(1, 5)
+        {
+            "rung": f"R{i}",
+            "hsi": base,
+            "micronir": base,
+            "setup": {"hsi": setup, "micronir": setup},
+            "best_after": {"hsi": "R1", "micronir": "R1"},
+        }
+        for i in range(1, 5)
     ]
-    protocols = {
-        p: write_run(tmp_path / ("confirm-" + p), p, confirmation=p != "p3")
-        for p in ("p1", "p2", "p3")
-    }
-    report_manifest["confirmation"] = dict.fromkeys(
-        ("psnet_hsi", "psnet_micronir", "b1_hsi", "b2_hsi", "rh_hsi", "fusion_psnet_equal"),
-        protocols,
-    )
+    # Claiming success for a configuration that still misses targets is rejected.
+    report_manifest["ladder_outcome"] = "met"
     report_manifest["selected_rung"] = "R4"
+    with pytest.raises(ConfigError, match="first successful rung"):
+        reporting.write_full_report(report_manifest, tmp_path / "invalid", n_boot=20)
+    report_manifest["ladder_outcome"] = "exhausted"
+    report_manifest["selected_rung"] = None
+    report_manifest["final_models"] = {"hsi": base["p1"], "micronir": base["p1"]}
     reporting.write_full_report(report_manifest, tmp_path / "report", n_boot=20)
-    assert len(pd.read_csv(tmp_path / "report/tables/H_ladder.csv")) == 8
-    assert "same patties" in (tmp_path / "report/README.md").read_text()
+    ladder = pd.read_csv(tmp_path / "report/tables/H_ladder.csv")
+    assert len(ladder) == 8
+    assert {"base", "binned", "attention", "stack", "best_after"} <= set(ladder.columns)
+    assert not (tmp_path / "report/tables/A_confirmation_headline.csv").exists()
+    readme = (tmp_path / "report/README.md").read_text()
+    assert "exhausted" in readme
+    # Without a selected configuration, the README points at the primary final models.
+    assert "no selected bundle was fitted" in readme
+    assert "bundle.json" not in readme
+    assert "<final-run>/model.pt" in readme
+
+
+def test_inner_validation_scores_average_over_folds():
+    validation = predictions("p1")
+    accuracy = inner_balanced_accuracy(validation)
+    assert 0.0 <= accuracy <= 1.0
+    folds = validation.groupby(["repeat", "fold"])
+    expected = np.mean([compute_metrics(part)["t1_balanced_accuracy"] for _, part in folds])
+    assert accuracy == pytest.approx(expected)
+    assert inner_log_loss(validation) > 0
+
+
+def test_targets_separate_aims_from_ladder_triggers():
+    table = target_table(predictions("p2"), predictions("p2"))
+    assert set(table.loc[table.role == "aim", "target"]) == {"G7"}
+    targets = set(table.loc[table.role == "target", "target"])
+    assert targets == {f"G{i}" for i in (1, 2, 3, 4, 5, 6, 8)}

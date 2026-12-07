@@ -25,6 +25,7 @@ from data_in_beef.splits import (
     save_folds,
 )
 from data_in_beef.utils.logging_setup import configure_logging
+from data_in_beef.utils.parallel import resolve_workers
 from data_in_beef.utils.runs import RunWriter, create_run_dir
 
 __all__ = ["permuted_catalog", "run_baselines"]
@@ -54,6 +55,7 @@ def run_baselines(  # noqa: PLR0913, PLR0912 - CLI options and split provenance 
     permutation_control: bool = False,
     log_level: str = "INFO",
     confirmation: bool = False,
+    workers: int | str = 1,
 ) -> list[Path]:
     """Evaluate every requested baseline, recording configuration, split and label provenance."""
     if protocol not in config.evaluation.protocols:
@@ -121,6 +123,7 @@ def run_baselines(  # noqa: PLR0913, PLR0912 - CLI options and split provenance 
                 config=snapshot,
                 n_boot=config.n_boot,
                 save_models=True,
+                workers=resolve_workers(workers, len(folds), gpu=False),
                 extra_environment={
                     "cache_digest": cache.digest,
                     "original_catalog_digest": cache.catalog.digest(),

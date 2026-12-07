@@ -103,6 +103,8 @@ class PSNet:
         self.provenance: dict[str, Any] = {}
         self._outputs: dict[str, InstanceOutputs] = {}
         self._output_source: InstanceSource | None = None
+        # The unchanged checkpoint this model was loaded from; cleared by any new fit.
+        self.checkpoint: Path | None = None
 
     def initialise(
         self, source: InstanceSource, mean: NDArray[np.float32], scale: NDArray[np.float32]
@@ -114,6 +116,7 @@ class PSNet:
         if not np.isfinite(mean).all() or not np.isfinite(scale).all():
             raise ValueError("channel statistics must be finite")
         self.wavelengths_nm = source.wavelengths_nm.copy()
+        self.checkpoint = None
         self.module = SpectralNetwork(
             self.config, torch.from_numpy(mean.copy()), torch.from_numpy(scale.copy())
         ).to(self.device)
@@ -247,4 +250,5 @@ class PSNet:
         model.module.load_state_dict(saved["state"])
         model.module.to(model.device).eval()
         model.provenance = saved["provenance"]
+        model.checkpoint = path.resolve()
         return model

@@ -13,13 +13,17 @@ An ADR records one significant decision: its context, the decision itself, its c
 | [0004](0004-python-stack.md) | Python stack: NumPy / SciPy / scikit-learn / PyTorch | Accepted |
 | [0005](0005-pixel-cache-format.md) | Pixel cache: one memory-mapped float32 array with a CSV index | Accepted |
 | [0006](0006-late-fusion-of-instruments.md) | Late fusion of HSI and microNIR at the patty level | Accepted |
-| [0007](0007-pre-declared-improvement-ladder.md) | Pre-declared improvement ladder | Accepted |
+| [0007](0007-pre-declared-improvement-ladder.md) | Pre-declared improvement ladder | Accepted; cumulative rungs and exhausted-ladder handling superseded by 0014 |
 | [0008](0008-fixed-confound-audit-probe.md) | Fixed component count and saved randomisation for the E0 day probe | Accepted |
 | [0009](0009-baseline-selection-and-hierarchy.md) | Baseline selection, hierarchy outputs and permutation control | Accepted |
 | [0010](0010-psnet-training-and-checkpoints.md) | PSNet training, validation and checkpoint boundaries | Accepted |
 | [0011](0011-remaining-experiment-details.md) | Fixed details for the remaining experiments | Accepted; A1 draw count superseded by 0012 |
 | [0012](0012-equal-optimisation-budget.md) | Equal optimisation budget for every PSNet input | Accepted |
 | [0013](0013-end-to-end-pipeline-outputs-and-menu.md) | End-to-end pipeline, run reuse, outputs folder and interactive menu | Accepted |
+| [0014](0014-ladder-revision-and-calibrated-stacking.md) | Ladder revision: best-so-far rungs, calibrated stacking, aims and the exhausted ladder | Accepted; the comparison score amended by 0016 |
+| [0015](0015-parallel-folds-and-process-runtime.md) | Parallel fold workers and process runtime settings | Accepted |
+| [0016](0016-rung-comparison-by-inner-accuracy.md) | Ladder rungs are compared by inner-validation balanced accuracy | Accepted |
+| [0017](0017-reuse-or-fresh-runs.md) | Every full run asks: reuse earlier results or start fresh | Accepted |
 
 ## Template
 

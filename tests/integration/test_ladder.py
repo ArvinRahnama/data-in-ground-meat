@@ -78,24 +78,37 @@ def test_confirmation_uses_fresh_seeds_and_retains_original_design(psnet_data):
     } == set(range(10, 20))
 
 
-def test_ordered_rung_runs_and_out_of_fold_attention_maps(psnet_data, tmp_path):
+def test_rungs_replay_r1_with_their_setup_and_out_of_fold_attention_maps(psnet_data, tmp_path):
     root, cache, config, _ = psnet_data
     paths = PathsConfig(root / "dataset", cache.root, tmp_path / "runs")
     trigger = {"missed": ["H1"]}
     with pytest.raises(ConfigError, match="recorded missed targets"):
         run_ladder_rung(paths, config, "p1", "R1", trigger={}, device="cpu")
-    with pytest.raises(ConfigError, match="preceding"):
+    with pytest.raises(ConfigError, match="replay the completed R1"):
         run_ladder_rung(paths, config, "p1", "R2", trigger=trigger, device="cpu")
-    reference = None
-    for rung in ("R1", "R2", "R3"):
-        reference = run_ladder_rung(
-            paths, config, "p1", rung, trigger=trigger, reference=reference, device="cpu"
-        )
-        assert (reference / "DONE").exists()
-    with pytest.raises(ConfigError, match="fixed order"):
+    r1 = run_ladder_rung(paths, config, "p1", "R1", trigger=trigger, device="cpu")
+    with pytest.raises(ConfigError, match="binned"):
         run_ladder_rung(
-            paths, config, "p1", "R2", trigger=trigger, reference=reference, device="cpu"
+            paths, config, "p1", "R2", trigger=trigger, reference=r1, binned=False, device="cpu"
         )
+    r2 = run_ladder_rung(paths, config, "p1", "R2", trigger=trigger, reference=r1, device="cpu")
+    # ADR-0014: R3 extends the better of R1 and R2; here the unbinned R1 configuration.
+    r3 = run_ladder_rung(
+        paths, config, "p1", "R3", trigger=trigger, reference=r1, binned=False, device="cpu"
+    )
+    for run in (r1, r2, r3):
+        assert (run / "DONE").exists()
+    with pytest.raises(ConfigError, match="R1 run"):
+        run_ladder_rung(paths, config, "p1", "R3", trigger=trigger, reference=r2, device="cpu")
+    assert json.loads((r2 / "config.json").read_text())["binned"] is True
+    assert json.loads((r3 / "config.json").read_text())["binned"] is False
+    # Replayed members are referenced, not copied (known issue 12); R3 stores only member 1.
+    assert not list((r2 / "models").rglob("member*.pt"))
+    assert {p.name for p in (r3 / "models").rglob("member*")} == {
+        "member1.pt",
+        "member1.attention.pt",
+    }
+    reference = r3
     codes = cache.catalog.codes[:2]
     maps = run_maps(paths, reference, codes, device="cpu")
     manifest = json.loads((maps / "manifest.json").read_text())

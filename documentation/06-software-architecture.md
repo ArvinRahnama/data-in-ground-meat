@@ -149,7 +149,7 @@ graph TD
   - `errors` imports nothing.
 - Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
 - Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.figures`, `evaluation.export`, `experiments.pipeline` (its state file), `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `evaluation.ablation_reporting`, `interpretation.maps`, `interpretation.band_importance` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
-- `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation` and `utils.seeding` (which seeds torch). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
+- `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation`, `utils.seeding` (which seeds torch) and `utils.runtime` (which limits torch threads, importing it only when it is already loaded). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
 
 ## 5. Core types and interfaces
 
@@ -399,6 +399,7 @@ runs/full-run/
 ├── state.json                manifest entries (dotted keys), the inputs each stage used,
 │                             and a history of executed stages with durations
 ├── manifest.json             the same entries as a nested report manifest
+├── archive/state-<time>.json the state a fresh run started over from (ADR-0017)
 └── ladder-<tag>/             resumable ladder, confirmation and final-model progress
 runs/full-report-<tag>/       immutable full report: tables/A_headline … H_ladder (.csv, .md),
                               figures/, run_manifest.json, source_hashes.json, README.md, DONE
@@ -416,7 +417,9 @@ outputs/<YYYYmmdd-HHMMSS>_<name>/
 outputs/README.md             list of exports, newest first
 ```
 
-`<tag>` is a hash of the primary manifest, so a changed input starts a new ladder state
+`runs/superseded.json` lists runs that a re-run stage replaced, with the reason and the replacing run. Completed runs stay immutable, so the mark lives in this index; `runs` shows them as `old`, and the menu hides them. Replayed ensemble members are stored as a path and SHA-256 of the source checkpoint, not copied ([ADR-0015](adr/0015-parallel-folds-and-process-runtime.md)).
+
+`<tag>` is a hash of the primary manifest and of the ladder rules (`LADDER_RULES`, [ADR-0016](adr/0016-rung-comparison-by-inner-accuracy.md)), so a changed input or rule starts a new ladder state
 and report instead of overwriting an old one. Figures are drawn by `evaluation.figures`
 from saved run files only. `export` and `plots` can therefore redraw them at any time.
 
@@ -449,8 +452,8 @@ flowchart LR
 | Command | Does | Key options |
 |---|---|---|
 | `menu` | Interactive menu: environment check, plan, full run, selected stages, one experiment, export, plots, run list, prediction, open `outputs/` | — |
-| `full-run` | Runs every stage end to end: catalogue and cache, E0, baselines, PSNet, controls, microNIR, fusion, ablations, maps, importance, S1, the E3/A2/A3 reviews, then the ladder (if triggered), confirmation, final models and the full report. Finally exports every figure and table to `outputs/`. Resumable: a stage is skipped while its runs are complete and its inputs unchanged. With `--adopt`, completed runs are reused only when their saved configuration still matches the current preset; downstream stages of anything re-run are re-run too. Refuses to start while another experiment is writing to `runs/` | `--device`, `--adopt YAML`, `--state DIR`, `--out DIR`, `--dry-run`, `--no-ladder`, `--only STAGE …`, `--no-export`, `--force` |
-| `status` | Shows each stage as done, adopt, run or rerun, with the reason | `--state`, `--adopt` |
+| `full-run` | Runs every stage end to end: catalogue and cache, E0, baselines, PSNet, controls, microNIR, fusion, ablations, maps, importance, S1, the E3/A2/A3 reviews, then the ladder (if triggered), confirmation, final models and the full report. Finally exports every figure and table to `outputs/`. Resumable: a stage is skipped while its runs are complete and its inputs unchanged. With `--adopt`, completed runs are reused only when their saved configuration still matches the current preset; downstream stages of anything re-run are re-run too. Before starting, it asks whether to **reuse** earlier results or start a **fresh** run, which trains every stage and ladder run again, archives the old state and marks replaced runs old ([ADR-0017](adr/0017-reuse-or-fresh-runs.md)); `--reuse`/`--fresh` answer in advance and are required without a terminal. Refuses to start while another experiment is writing to `runs/` | `--device`, `--reuse` \| `--fresh`, `--adopt YAML`, `--state DIR`, `--out DIR`, `--dry-run`, `--no-ladder`, `--only STAGE …`, `--no-export`, `--workers N\|auto`, `--force` |
+| `status` | Shows each stage as done, adopt, run or rerun, with the reason; `--fresh` shows the fresh plan | `--state`, `--adopt`, `--fresh` |
 | `export` | Copies and draws every figure and table of a pipeline state (or a manifest) into a new `outputs/<stamp>_<name>/` folder with a `README.md` index | `--state` or `--manifest`, `--out`, `--name` |
 | `plots` | Draws the figures of any completed run (confusion matrices, level scatter, per-cell accuracy, held-out days, learning curves) | `RUN …`, `--out` |
 | `runs` | Lists run directories with completion state and T1/T2/T3 means | `--filter`, `--all` |
@@ -464,7 +467,7 @@ flowchart LR
 | `cache` | Builds the HSI pixel cache and the microNIR scan cache, with a manifest | `--force` |
 | `splits` | Writes the folds of a protocol for inspection | `--protocol {p1,p2,p3}` |
 | `audit` | E0 confound audit | `--config configs/audit.yaml` |
-| `evaluate` | Runs a model config over a protocol | `--config`, `--protocol`, `--repeats`, `--device` |
+| `evaluate` | Runs a model config over a protocol; folds run in parallel worker processes with identical results ([ADR-0015](adr/0015-parallel-folds-and-process-runtime.md)) | `--config`, `--protocol`, `--repeats`, `--device`, `--workers N\|auto` |
 | `train-final` | Trains the final all-patty model using a completed P1 run's median best epoch | `--config`, `--run`, `--device` |
 | `predict` | Predicts patties with a saved model | `--model`, `--codes …` or `--all`, `--device` |
 | `sensitivity` | Inner-only S1 sensitivity | `--config`, `--device` |

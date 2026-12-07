@@ -11,7 +11,7 @@ from typing import Any
 
 from data_in_beef.config import PathsConfig, read_yaml
 from data_in_beef.errors import ConfigError, DataInBeefError
-from data_in_beef.utils.runs import is_done
+from data_in_beef.utils.runs import is_done, read_superseded
 
 __all__ = [
     "Check",
@@ -45,6 +45,7 @@ class RunSummary:
     name: str
     done: bool
     metrics: dict[str, float]
+    superseded: str = ""
 
 
 @dataclass(frozen=True)
@@ -162,15 +163,26 @@ def plot_runs(runs: list[Path], outputs_dir: Path) -> dict[Path, int]:
 
 
 def list_runs(
-    runs_dir: Path, *, contains: str | None = None, include_incomplete: bool = False
+    runs_dir: Path,
+    *,
+    contains: str | None = None,
+    include_incomplete: bool = False,
+    include_superseded: bool = True,
 ) -> list[RunSummary]:
-    """Return run directories, oldest first, with T1/T2/T3 headline means when available."""
+    """Return run directories, oldest first, with T1/T2/T3 headline means when available.
+
+    Runs listed in ``runs/superseded.json`` carry the reason; ``include_superseded=False``
+    leaves them out.
+    """
     if not runs_dir.is_dir():
         raise ConfigError(f"no runs directory: {runs_dir}")
+    superseded = read_superseded(runs_dir)
     summaries = []
     for run in sorted(p for p in runs_dir.iterdir() if p.is_dir() and p.name != "splits"):
         done = is_done(run)
         if (contains and contains not in run.name) or (not done and not include_incomplete):
+            continue
+        if run.name in superseded and not include_superseded:
             continue
         metrics: dict[str, float] = {}
         metrics_file = run / "metrics.json"
@@ -183,7 +195,8 @@ def list_runs(
                 for k in ("t1_balanced_accuracy", "t2_rmse", "t3_macro_f1")
                 if isinstance(mean.get(k), int | float)
             }
-        summaries.append(RunSummary(run.name, done, metrics))
+        reason = superseded.get(run.name, {}).get("reason", "")
+        summaries.append(RunSummary(run.name, done, metrics, reason))
     return summaries
 
 

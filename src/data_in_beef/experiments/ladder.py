@@ -29,6 +29,7 @@ from data_in_beef.splits import (
 from data_in_beef.training.mil import train_attention
 from data_in_beef.training.trainer import train_fold
 from data_in_beef.utils.logging_setup import configure_logging
+from data_in_beef.utils.parallel import resolve_workers
 from data_in_beef.utils.runs import RunWriter, create_run_dir, read_run_json
 
 
@@ -40,11 +41,17 @@ def confirmation_folds(catalog: Catalog, config: PSNetConfig, protocol: Protocol
 
 
 class _RungReplay(PSNetEnsemble):
-    """Restore the previous rung; only R3 performs additional fitting."""
+    """Restore the R1 ensemble; R2 adds binned inference, R3 an attention member.
 
-    def __init__(self, config: PSNetConfig, device: str, reference: Path, rung: str) -> None:
+    ``binned`` comes from the rung's setup (ADR-0014): R2 always bins, and R3 bins only
+    when its base configuration (the better of R1 and R2 on inner validation) does.
+    """
+
+    def __init__(
+        self, config: PSNetConfig, device: str, reference: Path, rung: str, binned: bool
+    ) -> None:
         super().__init__(config, device)
-        self.reference, self.rung = reference, rung
+        self.reference, self.rung, self.binned_setup = reference, rung, binned
 
     def fit(self, fold: Fold, source: InstanceSource, catalog: Catalog, seed: int) -> FitReport:
         started = time.perf_counter()
@@ -57,7 +64,7 @@ class _RungReplay(PSNetEnsemble):
             )
         self.members = previous.members
         self.provenance = dict(previous.provenance)
-        self.binned = True
+        self.binned = self.binned_setup
         log, best_epoch = None, None
         if self.rung == "R3":
             attention = PSNetMIL(self.members[0])
@@ -67,6 +74,7 @@ class _RungReplay(PSNetEnsemble):
         self.provenance.update(
             {
                 "rung": self.rung,
+                "binned": self.binned,
                 "reference": str(self.reference.resolve()),
                 "members": [m.provenance for m in self.members],
             }
@@ -80,7 +88,7 @@ class _RungReplay(PSNetEnsemble):
         )
 
 
-def run_ladder_rung(  # noqa: PLR0913 - explicit frozen rung specification
+def run_ladder_rung(  # noqa: PLR0912, PLR0913 - explicit frozen rung specification
     paths: PathsConfig,
     config: PSNetConfig,
     protocol: Protocol,
@@ -88,8 +96,10 @@ def run_ladder_rung(  # noqa: PLR0913 - explicit frozen rung specification
     *,
     trigger: dict[str, Any],
     reference: Path | None = None,
+    binned: bool = True,
     confirmation: bool = False,
     device: str = "auto",
+    workers: int | str = 1,
 ) -> Path:
     """Run R1–R3 only after a recorded missed target; R4 uses inner-weight fusion."""
     if rung not in ("R1", "R2", "R3") or not trigger.get("missed"):
@@ -113,18 +123,17 @@ def run_ladder_rung(  # noqa: PLR0913 - explicit frozen rung specification
     factory: ModelFactory
     if rung != "R1":
         if reference is None:
-            raise ConfigError("R2/R3 require the immediately preceding completed rung")
+            raise ConfigError("R2/R3 replay the completed R1 ensemble of the same folds")
         previous = read_run_json(reference, "config.json")
-        if (
-            previous.get("rung") != ("R1" if rung == "R2" else "R2")
-            or bool(previous.get("confirmation")) != confirmation
-        ):
-            raise ConfigError("rungs must follow the fixed order and confirmation phase")
+        if previous.get("rung") != "R1" or bool(previous.get("confirmation")) != confirmation:
+            raise ConfigError("R2/R3 must replay an R1 run of the same confirmation phase")
+        if rung == "R2" and not binned:
+            raise ConfigError("R2 is defined as binned test-time inference")
         if folds_digest(load_folds(reference / "splits.json", cache.catalog)) != folds_digest(
             folds
         ):
             raise ConfigError("ladder reference splits differ")
-        factory = partial(_RungReplay, config, selected_device, reference, rung)
+        factory = partial(_RungReplay, config, selected_device, reference, rung, binned)
     else:
         factory = partial(PSNetEnsemble, config, selected_device, train_fold)
     name = f"ladder-{rung.lower()}-{source.name}" + ("-confirmation" if confirmation else "")
@@ -134,6 +143,7 @@ def run_ladder_rung(  # noqa: PLR0913 - explicit frozen rung specification
         **asdict(config),
         "model": "psnet_ensemble",
         "rung": rung,
+        "binned": rung != "R1" and binned,
         "confirmation": confirmation,
         "trigger": trigger,
         "permutation_control": False,
@@ -149,6 +159,7 @@ def run_ladder_rung(  # noqa: PLR0913 - explicit frozen rung specification
             config=snapshot,
             n_boot=config.n_boot,
             save_models=True,
+            workers=resolve_workers(workers, len(folds), gpu=selected_device.startswith("cuda")),
             extra_environment={
                 "cache_digest": cache.digest,
                 "selected_device": selected_device,

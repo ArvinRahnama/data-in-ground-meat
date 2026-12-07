@@ -10,7 +10,12 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from data_in_beef.errors import ConfigError
-from data_in_beef.evaluation.metrics import COMPLIANCE_LABELS, TYPE_LABELS, compute_metrics
+from data_in_beef.evaluation.metrics import (
+    COMPLIANCE_LABELS,
+    TYPE_LABELS,
+    compute_metrics,
+    t1_metrics,
+)
 from data_in_beef.evaluation.statistics import corrected_resampled_ttest, holm, wilson_interval
 
 ALPHA = 0.05
@@ -19,14 +24,51 @@ H2_MARGIN = -0.01
 H4_THRESHOLD = 0.8
 
 
+def _inner_fold_mean(validation: pd.DataFrame, metric: str) -> float:
+    if validation.empty:
+        raise ConfigError("inner-validation predictions are required to compare rungs")
+    values = [
+        t1_metrics(part)[metric] for _, part in validation.groupby(["protocol", "repeat", "fold"])
+    ]
+    return float(np.mean(values))
+
+
+def inner_log_loss(validation: pd.DataFrame) -> float:
+    """Mean over folds of the T1 log-loss of inner-validation predictions.
+
+    Breaks exact accuracy ties between ladder rungs (ADR-0016); it never reads
+    outer-test patties.
+    """
+    return _inner_fold_mean(validation, "t1_log_loss")
+
+
+def inner_balanced_accuracy(validation: pd.DataFrame) -> float:
+    """Mean over folds of the T1 balanced accuracy of inner-validation predictions.
+
+    Chooses the base configuration of a ladder rung (ADR-0016). Unlike log-loss, it does
+    not reward probabilities that are merely sharper, so an uncalibrated model cannot
+    win by confidence alone. It never reads outer-test patties.
+    """
+    return _inner_fold_mean(validation, "t1_balanced_accuracy")
+
+
 def repeat_mean(table: pd.DataFrame) -> dict[str, float]:
     """Average metrics computed on complete out-of-fold predictions per repeat."""
     means = pd.DataFrame([compute_metrics(part) for _, part in table.groupby("repeat")]).mean()
     return {str(k): float(v) for k, v in means.items()}
 
 
+# G7 ("new result; aim RPD >= 3") is a reported aim, not a target (ADR-0014): it can
+# never stop the ladder. G8's own target is the H4 threshold 0.80; its 0.95 aim is reported.
+AIMS = frozenset({"G7"})
+
+
 def target_table(hsi: pd.DataFrame, micronir: pd.DataFrame) -> pd.DataFrame:
-    """Apply G1–G8 to mean P2 metrics, retaining every protein-specific value."""
+    """Apply G1–G8 to mean P2 metrics, retaining every protein-specific value.
+
+    The ``role`` column separates targets, which can trigger the ladder, from aims,
+    which are reported only (ADR-0014).
+    """
     if set(hsi.protocol) != {"p2"} or set(micronir.protocol) != {"p2"}:
         raise ConfigError("published-result targets require P2 predictions")
     summaries = {"HSI": repeat_mean(hsi), "microNIR": repeat_mean(micronir)}
@@ -92,6 +134,7 @@ def target_table(hsi: pd.DataFrame, micronir: pd.DataFrame) -> pd.DataFrame:
         )
     table = pd.DataFrame(rows)
     table["met"] = table.value >= table.threshold
+    table["role"] = ["aim" if target in AIMS else "target" for target in table.target]
     return table
 
 
@@ -308,8 +351,14 @@ def ladder_trigger(  # noqa: PLR0913 - explicit paired evidence
     targets = target_table(hsi_p2, micronir_p2)
     best = max((b1, b2), key=lambda table: repeat_mean(table)["t1_balanced_accuracy"])
     h1 = paired_ttest(hsi_p1, best, 0.02)
-    missed = sorted(set(targets.loc[~targets.met, "target"]))
+    is_target = targets.role == "target"
+    missed = sorted(set(targets.loc[is_target & ~targets.met, "target"]))
     adjusted = holm({"H1": h1["p_greater"], "H2": 1.0, "H3": 1.0, "H4": 1.0, "H5": h5_p})
     if h1["difference"] < H1_MARGIN or adjusted["H1"] >= ALPHA:
         missed.append("H1")
-    return {"missed": missed, "h1": h1, "targets": targets.to_dict(orient="records")}
+    return {
+        "missed": missed,
+        "aims_missed": sorted(set(targets.loc[~is_target & ~targets.met, "target"])),
+        "h1": h1,
+        "targets": targets.to_dict(orient="records"),
+    }

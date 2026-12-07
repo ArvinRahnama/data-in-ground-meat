@@ -384,15 +384,45 @@ class Menu:
     def _device(self) -> str | None:
         return select(self.term, "Compute device", _DEVICES)
 
-    def _adopt(self) -> list[str] | None:
-        if not (self.config_dir / "full_run.yaml").is_file():
-            return []
-        answer = confirm(
-            self.term,
-            "Reuse the completed runs listed in configs/full_run.yaml?",
-            hint="Only runs whose settings still match the current presets are reused.",
+    def _adopt(self) -> list[str]:
+        """Offer the runs of configs/full_run.yaml whenever earlier results are reused."""
+        listed = (self.config_dir / "full_run.yaml").is_file()
+        return ["--adopt", _FULL_RUN_MANIFEST] if listed else []
+
+    def _reuse(self, *, selected: bool = False) -> list[str] | None:
+        """Ask whether to reuse earlier results or start fresh (ADR-0017).
+
+        Returns the matching ``full-run`` arguments, or ``None`` to go back.
+        """
+        from data_in_beef.config import read_yaml  # noqa: PLC0415
+        from data_in_beef.experiments.pipeline import (  # noqa: PLC0415
+            PipelineOptions,
+            reuse_summary,
         )
-        return None if answer is None else (["--adopt", _FULL_RUN_MANIFEST] if answer else [])
+
+        self.term.clear()
+        self.term.line("Checking which earlier results are still valid ...")
+        adopt = self._adopt()
+        options = PipelineOptions(
+            self.state_dir,
+            self.outputs_dir,
+            adopt=read_yaml(self.config_dir / "full_run.yaml") if adopt else None,
+        )
+        earlier, reuse, fresh = reuse_summary(self.paths, self.config_dir, options).describe(
+            selected=selected
+        )
+        answer = select(
+            self.term,
+            "Use earlier results or start a fresh run?",
+            [
+                Choice("Reuse earlier results", "reuse", reuse),
+                Choice("Fresh run", "fresh", fresh),
+            ],
+            subtitle=earlier,
+        )
+        if answer is None:
+            return None
+        return ["--fresh"] if answer == "fresh" else ["--reuse", *adopt]
 
     def _say(self, text: str) -> None:
         self.term.clear()
@@ -402,16 +432,14 @@ class Menu:
     # ------------------------------------------------------------------ actions
 
     def _status(self) -> None:
-        adopt = self._adopt()
-        if adopt is not None:
-            self._execute(["status", *adopt])
+        self._execute(["status", *self._adopt()])
 
     def _full_run(self) -> None:
         device = self._device()
         if device is None:
             return
-        adopt = self._adopt()
-        if adopt is None:
+        reuse = self._reuse()
+        if reuse is None:
             return
         ladder = confirm(
             self.term,
@@ -420,8 +448,8 @@ class Menu:
         )
         if ladder is None:
             return
-        argv = ["full-run", "--device", device, *adopt, *([] if ladder else ["--no-ladder"])]
-        plan = ["full-run", "--dry-run", *adopt, *([] if ladder else ["--no-ladder"])]
+        argv = ["full-run", "--device", device, *reuse, *([] if ladder else ["--no-ladder"])]
+        plan = ["full-run", "--dry-run", *reuse, *([] if ladder else ["--no-ladder"])]
         if self._execute(plan, prompt="continue") != 0:
             return
         start = confirm(
@@ -467,15 +495,17 @@ class Menu:
             plan,
         )
 
-        adopt = self._adopt()
-        if adopt is None:
+        reuse = self._reuse(selected=True)
+        if reuse is None:
             return
         manifest = None
-        if adopt:
+        if "--adopt" in reuse:
             from data_in_beef.config import read_yaml  # noqa: PLC0415
 
             manifest = read_yaml(self.config_dir / "full_run.yaml")
-        options = PipelineOptions(self.state_dir, self.outputs_dir, adopt=manifest)
+        options = PipelineOptions(
+            self.state_dir, self.outputs_dir, adopt=manifest, fresh="--fresh" in reuse
+        )
         statuses = plan(self.paths, self.config_dir, options)
         choices = [
             Choice(
@@ -503,7 +533,7 @@ class Menu:
         force = self._force()
         if force is None:
             return
-        argv = ["full-run", "--only", *picked, "--device", device, *adopt, *force]
+        argv = ["full-run", "--only", *picked, "--device", device, *reuse, *force]
         self._execute(argv + ([] if export else ["--no-export"]))
 
     def _experiment(self) -> None:
@@ -568,7 +598,9 @@ class Menu:
     def _pick_run(self, title: str, contains: str | None = None) -> str | None:
         from data_in_beef.experiments.outputs import list_runs  # noqa: PLC0415
 
-        runs = list(reversed(list_runs(self.paths.runs_dir, contains=contains)))
+        runs = list(
+            reversed(list_runs(self.paths.runs_dir, contains=contains, include_superseded=False))
+        )
         if not runs:
             self._say("No completed runs found" + (f" matching '{contains}'." if contains else "."))
             return None

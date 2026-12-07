@@ -85,6 +85,7 @@ You can also run `python -m data_in_beef menu`, or `data-in-beef` once the packa
   - running one experiment (preset, protocol, device)
   - exporting every figure and table, drawing the plots of a run, and listing runs with their scores
   - predicting patties with a saved model, and opening the `outputs/` folder
+- **Reuse or fresh:** before a full run or selected stages start, the menu asks whether to reuse earlier results (only missing or outdated parts run) or to start a fresh run (everything is trained again, earlier runs are kept and marked old).
 - **Commands:** before anything starts, the menu prints the equivalent command, so everything it does can also be typed or scripted.
 - **Ctrl+C:** stops a long run. The completed stages are kept, and choosing the same item again resumes it.
 
@@ -95,11 +96,12 @@ One command runs the whole project and resumes where it stopped:
 ```bash
 python -m data_in_beef doctor                       # check packages, GPU, dataset and cache
 python -m data_in_beef status --adopt configs/full_run.yaml   # what would run, and why
-python -m data_in_beef full-run --adopt configs/full_run.yaml --device cuda
+python -m data_in_beef full-run --adopt configs/full_run.yaml --device cuda   # asks: reuse or fresh?
 ```
 
 - **Stages:** catalogue and cache, E0 audit, B1/B2/RH on HSI and microNIR, PSNet on HSI and microNIR (P1–P3), both permutation controls, fusion, ablations A1–A5, maps, band importance, S1 sensitivity and the E3/A2/A3 reviews. Then come the improvement ladder (only if a target is missed), its fresh-repeat confirmation, the final models and the full report (tables A–H).
 - **Resuming:** progress is kept in `runs/full-run/`. Re-running `full-run` skips every stage whose runs are complete and whose inputs have not changed.
+- **Reuse or fresh:** every full run first asks whether to reuse earlier results or start a fresh run ([ADR-0017](documentation/adr/0017-reuse-or-fresh-runs.md)). `--reuse` or `--fresh` answers in advance (required in scripts). A fresh run trains everything again; earlier runs stay in `runs/` and are marked old.
 - **Reusing earlier runs:** `--adopt configs/full_run.yaml` reuses earlier runs, but only those whose saved configuration still matches the current preset. Anything that no longer matches is re-run, together with everything that depends on it.
 - **Useful options:**
   - `--dry-run` shows the plan without running anything.
@@ -107,6 +109,9 @@ python -m data_in_beef full-run --adopt configs/full_run.yaml --device cuda
   - `--only STAGE …` runs just those stages (names as shown by `status`).
   - `--no-export` skips the export.
   - `--device cpu` works without a GPU.
+  - `--workers N|auto` runs folds in parallel processes (`auto`: 6 on the GPU). Results are identical for any worker count.
+- **Speed:** long commands opt out of Windows power throttling and keep the computer awake until they finish. On this laptop the GPU, not the CPU, limits PSNet: 6 workers give about 1.3× ([ADR-0015](documentation/adr/0015-parallel-folds-and-process-runtime.md)).
+- **Ladder:** rungs extend the best configuration so far by inner-validation balanced accuracy, B1 probabilities are calibrated, and an exhausted ladder is not confirmed ([ADR-0014](documentation/adr/0014-ladder-revision-and-calibrated-stacking.md), [ADR-0016](documentation/adr/0016-rung-comparison-by-inner-accuracy.md)).
 - **Outputs:** every figure and table ends up in a new folder `outputs/<YYYYmmdd-HHMMSS>_full-run/`, whose `README.md` holds the headline table and an index. The folder contains:
   - `figures/comparison/`: all models × protocols
   - `figures/models/<model>/<protocol>/`: confusion matrices, level scatter, per-cell accuracy, held-out days, learning curves

@@ -116,11 +116,23 @@ class PSNetEnsemble:
         return None
 
     def save(self, path: Path) -> None:
-        """Save all portable members and an explicit ensemble manifest."""
+        """Save new members and reference unchanged ones (known issue 12).
+
+        A member restored from another run's checkpoint and not refitted (R2, and R3's
+        members 2–5) is recorded as that file's path and SHA-256 instead of a copy.
+        """
         folder = path.with_suffix("")
         folder.mkdir(parents=True, exist_ok=True)
+        entries: list[dict[str, Any]] = []
         for index, member in enumerate(self.members, 1):
-            member.save(folder / f"member{index}.pt")
+            source = member.checkpoint
+            if not isinstance(member, PSNetMIL) and source is not None and source.is_file():
+                entries.append({"reference": str(source), "sha256": _sha256(source)})
+            else:
+                member.save(folder / f"member{index}.pt")
+                entries.append(
+                    {"file": f"member{index}.pt", "attention": isinstance(member, PSNetMIL)}
+                )
         path.write_text(
             json.dumps(
                 {
@@ -128,6 +140,7 @@ class PSNetEnsemble:
                     "model": "psnet_ensemble",
                     "binned": self.binned,
                     "attention_first": isinstance(self.members[0], PSNetMIL),
+                    "members": entries,
                     "provenance": self.provenance,
                 }
             ),
@@ -136,16 +149,25 @@ class PSNetEnsemble:
 
     @classmethod
     def load(cls, path: Path, device: str = "auto") -> PSNetEnsemble:
-        """Restore the five checkpoint members without loading arbitrary objects."""
+        """Restore the five members, verifying referenced checkpoints by their hash."""
         metadata = json.loads(path.read_text(encoding="utf-8"))
         if metadata.get("version") != 1 or metadata.get("model") != "psnet_ensemble":
             raise ValueError("unsupported ensemble checkpoint")
-        members = [
-            (PSNetMIL if i == 1 and metadata.get("attention_first") else PSNet).load(
-                path.with_suffix("") / f"member{i}.pt", device
-            )
+        folder = path.with_suffix("")
+        entries = metadata.get("members") or [  # checkpoints from before references
+            {"file": f"member{i}.pt", "attention": i == 1 and metadata.get("attention_first")}
             for i in range(1, 6)
         ]
+        members: list[PSNet] = []
+        for entry in entries:
+            if "reference" in entry:
+                source = Path(entry["reference"])
+                if not source.is_file() or _sha256(source) != entry["sha256"]:
+                    raise ValueError(f"referenced checkpoint is missing or changed: {source}")
+                members.append(PSNet.load(source, device))
+            else:
+                loader = PSNetMIL if entry.get("attention") else PSNet
+                members.append(loader.load(folder / entry["file"], device))
         result = cls(members[0].config, device)
         result.members, result.provenance, result.binned = (
             members,
@@ -153,3 +175,11 @@ class PSNetEnsemble:
             metadata["binned"],
         )
         return result
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 22), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

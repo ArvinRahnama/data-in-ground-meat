@@ -256,7 +256,7 @@ The ladder's governance (trigger, stop rule, confirmation) is defined in [05 §1
 
 **R3 — Attention pooling head (multiple-instance learning)**
 
-- **Starting point:** the trained encoder from R1 or R2, using the first member.
+- **Starting point:** the trained encoder of the first R1 member. Members 2–5 keep the inference of R3's base configuration: the better of R1 and R2 by inner-validation balanced accuracy ([ADR-0014](adr/0014-ladder-revision-and-calibrated-stacking.md), [ADR-0016](adr/0016-rung-comparison-by-inner-accuracy.md)).
 - **Pooling:** encoder pixel embeddings `hᵢ` are pooled with gated attention (Ilse et al., 2018):
   `aᵢ = softmaxᵢ(wᵀ(tanh(V hᵢ) ⊙ sigmoid(U hᵢ)))`, `h_bag = Σ aᵢ hᵢ`, with `V, U ∈ ℝ^{32×64}`.
   `h_bag` feeds the same two heads.
@@ -269,4 +269,4 @@ The ladder's governance (trigger, stop rule, confirmation) is defined in [05 §1
 
 - **Type:** `p = w · p_PSNet + (1 − w) · p_B1`.
 - **Level:** `ŷ[k] = w · ŷ_PSNet[k] + (1 − w) · ŷ_B3[k]`.
-- **Choosing `w`:** `w ∈ {0.25, 0.5, 0.75}` per fold, by inner-validation log-loss. For this choice, B1 and B3 are refitted on the fold's inner-train patties, so that they predict the inner-validation patties out-of-sample. The outer prediction uses B1 and B3 fitted on the full outer-training set.
+- **Choosing `w`:** `w ∈ {0, 0.25, 0.5, 0.75, 1}` per fold, by inner-validation log-loss on calibrated probabilities (B1 is temperature-calibrated). Ties prefer 0.5, then the weight closest to it. PSNet is the best configuration of R1–R3 by inner-validation balanced accuracy ([ADR-0014](adr/0014-ladder-revision-and-calibrated-stacking.md), [ADR-0016](adr/0016-rung-comparison-by-inner-accuracy.md)). For this choice, B1 and B3 are refitted on the fold's inner-train patties, so that they predict the inner-validation patties out-of-sample. The outer prediction uses B1 and B3 fitted on the full outer-training set.

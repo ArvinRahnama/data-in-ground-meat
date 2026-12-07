@@ -14,3 +14,4 @@ evaluation:
   base_seed: 0
 source:
   kind: micronir_mean
+calibration: temperature

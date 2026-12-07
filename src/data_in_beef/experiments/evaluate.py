@@ -10,6 +10,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -95,8 +96,13 @@ def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyw
     n_boot: int = 2000,
     extra_environment: dict[str, Any] | None = None,
     task: str = "multitask",
+    workers: int = 1,
 ) -> EvaluationResult:
     """Evaluate a model over folds and write a complete run directory.
+
+    Folds are independent: with ``workers > 1`` they are fitted in parallel worker
+    processes. Every fold keeps its own derived seed and results are assembled in fold
+    order, so the outputs do not depend on the number of workers.
 
     Parameters
     ----------
@@ -122,6 +128,10 @@ def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyw
         Bootstrap draws for the confidence intervals (0 disables them).
     extra_environment : dict, optional
         Extra facts for ``environment.json``, e.g. cache and catalogue digests.
+    task : {"multitask", "type", "level"}
+        Prediction task of the model (A4 single-task variants).
+    workers : int
+        Parallel fold processes; 1 fits every fold in this process.
     """
     validate_folds(folds, catalog)
     save_folds(run.file("splits.json"), folds, catalog)
@@ -139,57 +149,27 @@ def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyw
     if config is not None:
         run.write_json("config.json", config)
 
-    test_rows, val_rows, fold_rows, logs = [], [], [], []
-    for index, fold in enumerate(folds):
-        started = time.perf_counter()
-        model = model_factory()
-        seed = derive_seed(base_seed, fold.repeat, fold.fold)
-        report = model.fit(fold, source, catalog, seed)
-        if report.details:
-            run.write_json(f"fit_details/{fold.key}.json", report.details)
-        predictions = model.predict(fold.test, source)
-        if set(predictions.codes) != set(fold.test):
-            raise RuntimeError(f"{fold.key}: the model did not predict exactly the test patties")
-        rows = prediction_rows(predictions, fold, catalog, task)
-        test_rows.append(rows)
-        if report.val_predictions is not None:
-            val_rows.append(prediction_rows(report.val_predictions, fold, catalog, task))
-        if report.log is not None:
-            logs.append(
-                report.log.assign(protocol=fold.protocol, repeat=fold.repeat, fold=fold.fold)
-            )
-        if save_instance_outputs:
-            _write_instance_outputs(model, source, fold, run)
-        if save_models:
-            model.save(run.file(f"models/r{fold.repeat}_f{fold.fold}.pt"))
-        metrics = compute_metrics(rows)
-        fold_rows.append(
-            {
-                "protocol": fold.protocol,
-                "repeat": fold.repeat,
-                "fold": fold.fold,
-                "n_train": len(fold.train),
-                "n_val": len(fold.val),
-                "n_test": len(fold.test),
-                "fit_seconds": report.seconds,
-                "best_epoch": report.best_epoch,
-                **{
-                    f"detail_{k}": v
-                    for k, v in report.details.items()
-                    if isinstance(v, str | int | float | bool)
-                },
-                **metrics,
-            }
+    jobs = [
+        _FoldJob(
+            index=index,
+            total=len(folds),
+            fold=fold,
+            model_factory=model_factory,
+            source=source,
+            catalog=catalog,
+            run_path=run.path,
+            seed=derive_seed(base_seed, fold.repeat, fold.fold),
+            task=task,
+            save_instance_outputs=save_instance_outputs,
+            save_models=save_models,
         )
-        logger.info(
-            "%s (%d/%d): T1 balanced accuracy %.3f, T2 RMSE %.2f, %.1f s",
-            fold.key,
-            index + 1,
-            len(folds),
-            metrics.get("t1_balanced_accuracy", float("nan")),
-            metrics.get("t2_rmse", metrics.get("t2_oracle_rmse", float("nan"))),
-            time.perf_counter() - started,
-        )
+        for index, fold in enumerate(folds)
+    ]
+    results = sorted(_run_jobs(jobs, workers), key=lambda r: r.index)
+    test_rows = [r.rows for r in results]
+    val_rows = [r.val_rows for r in results if r.val_rows is not None]
+    fold_rows = [r.fold_row for r in results]
+    logs = [r.log for r in results if r.log is not None]
 
     predictions_table = pd.concat(test_rows, ignore_index=True)
     val_table = pd.concat(val_rows, ignore_index=True) if val_rows else pd.DataFrame()
@@ -203,6 +183,101 @@ def run_evaluation(  # noqa: PLR0913 - the evaluation loop is configured by keyw
     run.write_json("metrics.json", summary)
     run.mark_done()
     return EvaluationResult(predictions_table, val_table, fold_table, summary)
+
+
+@dataclass(frozen=True)
+class _FoldJob:
+    """Everything one fold needs; picklable so it can run in a worker process."""
+
+    index: int
+    total: int
+    fold: Fold
+    model_factory: ModelFactory
+    source: InstanceSource
+    catalog: Catalog
+    run_path: Path
+    seed: int
+    task: str
+    save_instance_outputs: bool
+    save_models: bool
+
+
+@dataclass(frozen=True)
+class _FoldResult:
+    index: int
+    rows: pd.DataFrame
+    val_rows: pd.DataFrame | None
+    log: pd.DataFrame | None
+    fold_row: dict[str, Any]
+
+
+def _evaluate_fold(job: _FoldJob) -> _FoldResult:
+    """Fit, predict and save one fold; writes only files that belong to this fold."""
+    started = time.perf_counter()
+    fold, catalog, source = job.fold, job.catalog, job.source
+    run = RunWriter(job.run_path)
+    model = job.model_factory()
+    report = model.fit(fold, source, catalog, job.seed)
+    if report.details:
+        run.write_json(f"fit_details/{fold.key}.json", report.details)
+    predictions = model.predict(fold.test, source)
+    if set(predictions.codes) != set(fold.test):
+        raise RuntimeError(f"{fold.key}: the model did not predict exactly the test patties")
+    rows = prediction_rows(predictions, fold, catalog, job.task)
+    val_rows = (
+        prediction_rows(report.val_predictions, fold, catalog, job.task)
+        if report.val_predictions is not None
+        else None
+    )
+    log = (
+        report.log.assign(protocol=fold.protocol, repeat=fold.repeat, fold=fold.fold)
+        if report.log is not None
+        else None
+    )
+    if job.save_instance_outputs:
+        _write_instance_outputs(model, source, fold, run)
+    if job.save_models:
+        model.save(run.file(f"models/r{fold.repeat}_f{fold.fold}.pt"))
+    metrics = compute_metrics(rows)
+    fold_row = {
+        "protocol": fold.protocol,
+        "repeat": fold.repeat,
+        "fold": fold.fold,
+        "n_train": len(fold.train),
+        "n_val": len(fold.val),
+        "n_test": len(fold.test),
+        "fit_seconds": report.seconds,
+        "best_epoch": report.best_epoch,
+        **{
+            f"detail_{k}": v
+            for k, v in report.details.items()
+            if isinstance(v, str | int | float | bool)
+        },
+        **metrics,
+    }
+    rmse = metrics.get("t2_rmse", metrics.get("t2_oracle_rmse", float("nan")))
+    logger.info(
+        "%s (%d/%d): T1 balanced accuracy %.3f, T2 RMSE %s, %.1f s",
+        fold.key,
+        job.index + 1,
+        job.total,
+        metrics.get("t1_balanced_accuracy", float("nan")),
+        f"{rmse:.2f}" if np.isfinite(rmse) else "n/a (no protein patties in this fold)",
+        time.perf_counter() - started,
+    )
+    return _FoldResult(job.index, rows, val_rows, log, fold_row)
+
+
+def _run_jobs(jobs: Sequence[_FoldJob], workers: int) -> list[_FoldResult]:
+    """Run fold jobs here (``workers == 1``) or in a pool of worker processes."""
+    if workers <= 1 or len(jobs) <= 1:
+        return [_evaluate_fold(job) for job in jobs]
+    from data_in_beef.utils.parallel import worker_pool  # noqa: PLC0415 - parallel runs only
+
+    count = min(workers, len(jobs))
+    logger.info("fitting %d folds in %d parallel worker processes", len(jobs), count)
+    with worker_pool(count) as pool:
+        return list(pool.map(_evaluate_fold, jobs))
 
 
 def _write_instance_outputs(
