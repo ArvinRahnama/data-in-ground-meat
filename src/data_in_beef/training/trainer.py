@@ -10,16 +10,15 @@ import numpy as np
 import pandas as pd
 import torch
 from numpy.typing import NDArray
-from torch.nn import functional as F
 
 from data_in_beef.data.catalog import Catalog
 from data_in_beef.data.sources import InstanceSource, SourceKind
 from data_in_beef.errors import LeakageError
-from data_in_beef.models.base import FitReport, PattyPredictions
+from data_in_beef.models.base import FitReport
 from data_in_beef.models.psnet import PSNet
 from data_in_beef.spectra.augment import AugmentSettings, augment_batch
 from data_in_beef.splits import Fold, validate_fold
-from data_in_beef.training.losses import level_targets, masked_huber_loss, multitask_loss
+from data_in_beef.training.losses import loss_terms
 from data_in_beef.training.sampling import (
     EpochSpectra,
     sample_epoch,
@@ -27,9 +26,10 @@ from data_in_beef.training.sampling import (
     validation_indices,
 )
 from data_in_beef.training.state import EarlyStopping, fit_standardisation, learning_rate
+from data_in_beef.training.validation import validation_scores
 from data_in_beef.utils.seeding import seed_everything
 
-__all__ = ["train_final", "train_fold", "validation_components", "validation_loss"]
+__all__ = ["train_final", "train_fold"]
 
 logger = logging.getLogger(__name__)
 
@@ -49,59 +49,20 @@ class _TrainingSource:
         return None
 
 
-def validation_loss(predictions: PattyPredictions, catalog: Catalog, model: PSNet) -> float:
-    """Patty-averaged NLL plus masked Huber on median levels, without label smoothing."""
-    protein = torch.tensor([int(catalog.patty(c).protein) for c in predictions.codes])
-    levels = torch.tensor([float(catalog.patty(c).level) for c in predictions.codes])
-    target, mask = level_targets(protein, levels)
-    proba = torch.from_numpy(predictions.type_proba)
-    predicted = torch.from_numpy(predictions.level_by_protein)
-    config = model.config.training
-    type_loss = F.nll_loss(proba.clamp_min(1e-12).log(), protein)
-    level_loss = masked_huber_loss(predicted, target, mask, delta=config.huber_delta)
-    loss = (
-        type_loss
-        if config.task == "type"
-        else level_loss
-        if config.task == "level"
-        else type_loss + config.level_loss_weight * level_loss
-    )
-    return float(loss)
-
-
-def validation_components(
-    predictions: PattyPredictions, catalog: Catalog, huber_delta: float
-) -> dict[str, float]:
-    """Return λ-independent inner-validation scores of one fitted model."""
-    protein = np.asarray([int(catalog.patty(c).protein) for c in predictions.codes])
-    levels = torch.tensor([float(catalog.patty(c).level) for c in predictions.codes])
-    target, mask = level_targets(torch.from_numpy(protein), levels)
-    proba = np.clip(predictions.type_proba[np.arange(len(protein)), protein], 1e-12, None)
-    predicted = predictions.type_proba.argmax(axis=1)
-    recalls = [float(np.mean(predicted[protein == k] == k)) for k in np.unique(protein)]
-    huber = masked_huber_loss(
-        torch.from_numpy(predictions.level_by_protein), target, mask, delta=huber_delta
-    )
-    return {
-        "type_nll": float(-np.log(proba).mean()),
-        "level_huber": float(huber),
-        "t1_balanced_accuracy": float(np.mean(recalls)),
-    }
-
-
 def _train_epoch(
     model: PSNet,
     epoch: EpochSpectra,
     catalog: Catalog,
     optimizer: torch.optim.Optimizer,
     generator: torch.Generator,
-) -> float:
+) -> dict[str, float]:
+    """Run one epoch; return the mean training loss and its type and level parts."""
     module = model.fitted_module()
     module.train()
     config = model.config.training
     proteins = np.asarray([int(catalog.patty(c).protein) for c in epoch.codes])
     levels = np.asarray([catalog.patty(c).level for c in epoch.codes], dtype=np.float32)
-    losses = torch.zeros((), device=model.device)
+    losses = torch.zeros(3, device=model.device)
     for start in range(0, len(epoch.spectra), config.batch_size):
         stop = start + config.batch_size
         membership = epoch.patty_index[start:stop]
@@ -118,29 +79,15 @@ def _train_epoch(
             device_type=model.device.type, dtype=torch.bfloat16, enabled=model.device.type == "cuda"
         ):
             logits, predicted = module(batch)
-            loss = multitask_loss(
-                logits.float(),
-                predicted.float(),
-                protein,
-                level,
-                label_smoothing=config.label_smoothing,
-                level_loss_weight=config.level_loss_weight,
-                huber_delta=config.huber_delta,
-            )
-            if config.task == "type":
-                loss = F.cross_entropy(
-                    logits.float(), protein, label_smoothing=config.label_smoothing
-                )
-            elif config.task == "level":
-                target, mask = level_targets(protein, level)
-                loss = masked_huber_loss(predicted.float(), target, mask, delta=config.huber_delta)
-        loss.backward()  # type: ignore[no-untyped-call]  # torch's backward lacks a typed signature
+            terms = loss_terms(logits.float(), predicted.float(), protein, level, config)
+        terms.total.backward()  # type: ignore[no-untyped-call]  # torch's backward is untyped
         optimizer.step()
-        losses += loss.detach() * len(batch)
-    result = float(losses / len(epoch.spectra))
-    if not np.isfinite(result):
+        parts = torch.stack([terms.total, terms.type, terms.level]).detach()
+        losses += parts * len(batch)
+    total, type_loss, level_loss = (losses / len(epoch.spectra)).tolist()
+    if not np.isfinite(total):
         raise RuntimeError("non-finite training loss")
-    return result
+    return {"train_loss": total, "train_type_loss": type_loss, "train_level_loss": level_loss}
 
 
 def train_fold(
@@ -202,18 +149,24 @@ def train_fold(
             )
         )
         loss = _train_epoch(model, draw, catalog, optimizer, generator)
-        val_loss = validation_loss(model.predict_arrays(validation), catalog, model)
-        stop = stopper.update(epoch + 1, val_loss, module)
+        scores = validation_scores(model.predict_arrays(validation), catalog, model)
+        stop = stopper.update(epoch + 1, scores["val_loss"], module)
         rows.append(
             {
                 "epoch": epoch + 1,
                 "lr": lr,
-                "train_loss": loss,
-                "val_loss": val_loss,
+                **loss,
+                **scores,
                 "seconds": time.perf_counter() - epoch_started,
             }
         )
-        logger.info("%s epoch %d: train %.4f, validation %.4f", fold.key, epoch + 1, loss, val_loss)
+        logger.info(
+            "%s epoch %d: train %.4f, validation %.4f",
+            fold.key,
+            epoch + 1,
+            loss["train_loss"],
+            scores["val_loss"],
+        )
         if stop:
             break
     stopper.restore(module)
@@ -294,11 +247,11 @@ def train_final(
             {
                 "epoch": epoch + 1,
                 "lr": lr,
-                "train_loss": loss,
+                **loss,
                 "seconds": time.perf_counter() - epoch_started,
             }
         )
-        logger.info("final epoch %d/%d: train %.4f", epoch + 1, epochs, loss)
+        logger.info("final epoch %d/%d: train %.4f", epoch + 1, epochs, loss["train_loss"])
     module.eval()
     model.provenance = {
         "final_model": True,

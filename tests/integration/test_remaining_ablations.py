@@ -9,7 +9,8 @@ from data_in_beef.data.sources import HsiPixelSource
 from data_in_beef.evaluation.metrics import compute_metrics, headline_metrics
 from data_in_beef.experiments.evaluate import prediction_rows
 from data_in_beef.models.psnet import PSNet
-from data_in_beef.training.trainer import train_fold, validation_loss
+from data_in_beef.training.trainer import train_fold
+from data_in_beef.training.validation import validation_loss
 from tests.integration.test_psnet import GuardedSource, _single_thread, psnet_data
 
 __all__ = ["_single_thread", "psnet_data"]

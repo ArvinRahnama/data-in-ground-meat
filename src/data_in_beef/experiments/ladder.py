@@ -104,6 +104,8 @@ def run_ladder_rung(  # noqa: PLR0912, PLR0913 - explicit frozen rung specificat
     """Run R1–R3 only after a recorded missed target; R4 uses inner-weight fusion."""
     if rung not in ("R1", "R2", "R3") or not trigger.get("missed"):
         raise ConfigError("a supported rung and recorded missed targets are required")
+    if config.training.level_output != "regression":
+        raise ConfigError("the ladder is defined for the level-regression PSNet (ADR-0018)")
     selected_device = str(resolve_device(device))
     cache = open_cache(paths.cache_dir)
     source = make_source(cache, **asdict(config.source))

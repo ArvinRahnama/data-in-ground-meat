@@ -24,7 +24,8 @@ from data_in_beef.errors import LeakageError
 from data_in_beef.models.psnet import PSNet
 from data_in_beef.splits import make_folds
 from data_in_beef.training import trainer
-from data_in_beef.training.trainer import train_fold, validation_loss
+from data_in_beef.training.trainer import train_fold
+from data_in_beef.training.validation import validation_loss
 from tests.conftest import make_synthetic_dataset
 
 

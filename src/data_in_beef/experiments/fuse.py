@@ -78,7 +78,8 @@ def inner_weight(validation_a: pd.DataFrame, validation_b: pd.DataFrame) -> floa
     )
 
 
-def _validate_membership(table: pd.DataFrame, splits: dict[str, Any], partition: str) -> None:
+def validate_membership(table: pd.DataFrame, splits: dict[str, Any], partition: str) -> None:
+    """Require exactly the saved patties of ``partition`` ("test" or "val") in ``table``."""
     expected = {
         (f["protocol"], f["repeat"], f["fold"], str(c))
         for f in splits["folds"]
@@ -89,12 +90,16 @@ def _validate_membership(table: pd.DataFrame, splits: dict[str, Any], partition:
         raise ConfigError(f"fusion predictions do not match saved {partition} membership")
 
 
-def run_fusion(
-    paths: PathsConfig, run_a: Path, run_b: Path, weights: str = "equal", *, stack: bool = False
-) -> Path:
-    """Fuse identical saved splits; save weight provenance and all protocol metrics."""
-    if weights not in ("equal", "inner"):
-        raise ConfigError("weights must be equal or inner")
+def paired_runs(
+    run_a: Path, run_b: Path
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the shared splits, both environments and both configurations of two runs.
+
+    Raises
+    ------
+    ConfigError
+        If the runs differ in splits, spectral cache or labels.
+    """
     splits = read_run_json(run_a, "splits.json")
     if splits != read_run_json(run_b, "splits.json"):
         raise ConfigError("fusion requires identical splits.json contents")
@@ -104,13 +109,24 @@ def run_fusion(
             field
         ):
             raise ConfigError(f"fusion {field} mismatch")
-    configs = [read_run_json(p, "config.json") for p in (run_a, run_b)]
+    return splits, environments, [read_run_json(p, "config.json") for p in (run_a, run_b)]
+
+
+def run_fusion(
+    paths: PathsConfig, run_a: Path, run_b: Path, weights: str = "equal", *, stack: bool = False
+) -> Path:
+    """Fuse identical saved splits; save weight provenance and all protocol metrics."""
+    if weights not in ("equal", "inner"):
+        raise ConfigError("weights must be equal or inner")
+    splits, environments, configs = paired_runs(run_a, run_b)
     if any(c.get("permutation_control") for c in configs):
         raise ConfigError("permutation controls cannot be fused")
+    if any(c.get("training", {}).get("level_output") == "classes" for c in configs):
+        raise ConfigError("fusion averages regressed levels; level classes are not supported")
     a, b = paired_tables(*(read_run_table(p, "predictions.csv") for p in (run_a, run_b)))
     va, vb = paired_tables(*(read_run_table(p, "predictions_val.csv") for p in (run_a, run_b)))
-    _validate_membership(a, splits, "test")
-    _validate_membership(va, splits, "val")
+    validate_membership(a, splits, "test")
+    validate_membership(va, splits, "val")
     output, validation, selected, metrics = [], [], [], []
     for key, part in a.groupby(KEYS[:3], sort=True):
         identity = pd.Series(key, index=KEYS[:3])

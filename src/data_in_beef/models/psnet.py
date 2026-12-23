@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from torch import Tensor, nn
 from data_in_beef.config import PSNetConfig, from_mapping
 from data_in_beef.data.catalog import Catalog
 from data_in_beef.data.sources import InstanceSource
+from data_in_beef.domain import LEVELS
 from data_in_beef.errors import ConfigError
 from data_in_beef.models.base import FitReport, InstanceOutputs, PattyPredictions
 from data_in_beef.models.psnet_net import PSNetNetwork
@@ -48,6 +50,21 @@ def describe_device() -> tuple[bool, str]:
     return True, f"{name} (torch {torch.__version__})"
 
 
+@dataclass(frozen=True)
+class _RawOutputs:
+    """Concatenated per-instance outputs, all float32.
+
+    ``type_proba`` and ``type_logits`` are (n, 4) and ``level_by_protein`` is (n, 3) in
+    % w/w. With level classes, ``level_proba`` is (n, 3, 6) and ``level_by_protein`` holds
+    the expected level under those probabilities, a continuous value for maps.
+    """
+
+    type_proba: NDArray[np.float32]
+    level_by_protein: NDArray[np.float32]
+    type_logits: NDArray[np.float32]
+    level_proba: NDArray[np.float32] | None = None
+
+
 class SpectralNetwork(nn.Module):
     """Raw reflectance to PSNet outputs, retaining training-only standardisation buffers."""
 
@@ -66,10 +83,11 @@ class SpectralNetwork(nn.Module):
             in_channels=len(p.channels),
             width_multiplier=config.training.width_multiplier,
             task=config.training.task,
+            level_output=config.training.level_output,
         )
 
     def forward(self, spectra: Tensor) -> tuple[Tensor, Tensor]:
-        """Map (batch, bands) reflectance to (batch, 4) logits and (batch, 3) % levels."""
+        """Map (batch, bands) reflectance to (batch, 4) logits and the level-head output."""
         logits, levels = self.network(self.channels(spectra))
         return logits, levels
 
@@ -137,8 +155,8 @@ class PSNet:
 
     def raw_outputs(self, spectra: NDArray[np.float32]) -> tuple[NDArray[np.float32], ...]:
         """Predict all rows of (instances, bands) float32 raw reflectance in batches."""
-        probabilities, levels, _ = self.raw_outputs_with_logits(spectra)
-        return probabilities, levels
+        outputs = self._infer(spectra)
+        return outputs.type_proba, outputs.level_by_protein
 
     def raw_outputs_with_logits(
         self, spectra: NDArray[np.float32]
@@ -148,13 +166,20 @@ class PSNet:
         Reflectance has shape (n, fitted bands). Levels are % w/w; logits are
         retained before softmax for the exact mean-logit aggregation ablation.
         """
+        outputs = self._infer(spectra)
+        return outputs.type_proba, outputs.level_by_protein, outputs.type_logits
+
+    def _infer(self, spectra: NDArray[np.float32]) -> _RawOutputs:
+        """Run the network over all rows of (instances, bands) reflectance in batches."""
         module = self.fitted_module()
         if spectra.ndim != 2 or spectra.shape[1] != len(self.wavelengths_nm):  # noqa: PLR2004
             raise ValueError("spectra must have shape (instances, fitted bands)")
         if len(spectra) == 0 or not np.isfinite(spectra).all():
             raise ValueError("prediction spectra must be non-empty and finite")
         module.eval()
-        probabilities, levels, raw_logits = [], [], []
+        classes = self.config.training.level_output == "classes"
+        percent = torch.tensor(LEVELS, dtype=torch.float32, device=self.device)
+        probabilities, levels, raw_logits, level_probabilities = [], [], [], []
         with torch.inference_mode():
             for start in range(0, len(spectra), self.config.training.batch_size):
                 batch = torch.from_numpy(spectra[start : start + self.config.training.batch_size])
@@ -168,12 +193,26 @@ class PSNet:
                 ):
                     logits, predicted = module(batch)
                 probabilities.append(logits.float().softmax(dim=-1).cpu().numpy())
-                levels.append(predicted.float().cpu().numpy())
                 raw_logits.append(logits.float().cpu().numpy())
-        return np.concatenate(probabilities), np.concatenate(levels), np.concatenate(raw_logits)
+                predicted = predicted.float()
+                if classes:
+                    level_proba = predicted.softmax(dim=-1)
+                    level_probabilities.append(level_proba.cpu().numpy())
+                    predicted = (level_proba * percent).sum(dim=-1)
+                levels.append(predicted.cpu().numpy())
+        return _RawOutputs(
+            np.concatenate(probabilities),
+            np.concatenate(levels),
+            np.concatenate(raw_logits),
+            np.concatenate(level_probabilities) if classes else None,
+        )
 
     def predict_arrays(self, arrays: Mapping[str, NDArray[np.float32]]) -> PattyPredictions:
-        """Aggregate all supplied raw rows: mean probabilities, median per-protein levels."""
+        """Aggregate all supplied raw rows: mean probabilities, median per-protein levels.
+
+        With level classes, the level probabilities are averaged too, and each protein's
+        patty level is its most probable class (04 section 16).
+        """
         codes = tuple(arrays)
         if not codes or any(len(a) == 0 for a in arrays.values()):
             raise ValueError("prediction requires non-empty patties")
@@ -183,7 +222,8 @@ class PSNet:
                 for c, a in arrays.items()
             }
         counts = np.asarray([len(arrays[c]) for c in codes], dtype=np.int32)
-        proba, levels = self.raw_outputs(np.concatenate(list(arrays.values())))
+        raw = self._infer(np.concatenate(list(arrays.values())))
+        proba, levels = raw.type_proba, raw.level_by_protein
         offsets = np.concatenate(([0], np.cumsum(counts)))
         outputs = {
             c: InstanceOutputs(
@@ -193,9 +233,21 @@ class PSNet:
         }
         self._outputs = outputs
         self._output_source = None
+        type_proba = np.stack([outputs[c].type_proba.mean(axis=0, dtype=np.float64) for c in codes])
+        if raw.level_proba is not None:
+            level_proba = np.stack(
+                [
+                    raw.level_proba[start:stop].mean(axis=0, dtype=np.float64)
+                    for start, stop in pairwise(offsets)
+                ]
+            )
+            most_probable = np.asarray(LEVELS, dtype=np.float64)[level_proba.argmax(axis=2)]
+            return PattyPredictions(
+                codes, type_proba, most_probable, counts, level_proba=level_proba
+            )
         return PattyPredictions(
             codes,
-            np.stack([outputs[c].type_proba.mean(axis=0, dtype=np.float64) for c in codes]),
+            type_proba,
             np.stack([np.median(outputs[c].level_by_protein, axis=0) for c in codes]).astype(
                 np.float64
             ),

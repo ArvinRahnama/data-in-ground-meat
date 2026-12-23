@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -22,7 +23,19 @@ from data_in_beef.utils.logging_setup import configure_logging
 from data_in_beef.utils.parallel import resolve_workers
 from data_in_beef.utils.runs import RunWriter, create_run_dir
 
-__all__ = ["run_psnet"]
+__all__ = ["psnet_variant", "run_psnet"]
+
+
+def psnet_variant(training: Mapping[str, Any]) -> str:
+    """Return the run-name prefix of a PSNet variant from its training settings.
+
+    ``psnet`` regresses the level, ``psnet19`` classifies it (ADR-0018), and
+    ``psnet19-d<weight>`` adds the level distance term (ADR-0019).
+    """
+    if training.get("level_output", "regression") != "classes":
+        return "psnet"
+    weight = float(training.get("level_distance_weight", 0.0))
+    return f"psnet19-d{weight:g}" if weight > 0 else "psnet19"
 
 
 def run_psnet(  # noqa: PLR0913 - explicit CLI options
@@ -63,7 +76,8 @@ def run_psnet(  # noqa: PLR0913 - explicit CLI options
         catalog, mapping = permuted_catalog(catalog, config.evaluation.base_seed)
         folds = [f for f in folds if f.repeat == 0]
     instrument = "hsi" if config.source.kind == "hsi_pixels" else config.source.kind
-    name = f"psnet-{instrument}" + ("-permuted" if permutation_control else "")
+    variant = psnet_variant(asdict(config.training))
+    name = f"{variant}-{instrument}" + ("-permuted" if permutation_control else "")
     run = RunWriter(create_run_dir(paths.runs_dir, name, protocol))
     snapshot: dict[str, Any] = {**asdict(config), "permutation_control": permutation_control}
     run.write_text("config.yaml", yaml.safe_dump(asdict(config), sort_keys=False))

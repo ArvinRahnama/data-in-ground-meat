@@ -23,7 +23,8 @@ The ground truth comes from the sample catalogue ([02 §4](02-dataset.md#4-sampl
 - **Per patty, the model outputs:**
   - the T1 type and the 4 class probabilities;
   - the T2 level;
-  - the derived T0 and T3.
+  - the derived T0 and T3;
+  - the T4 cell: type and level class together (PSNet-19, [ADR-0018](adr/0018-level-classes-psnet19.md)).
 - **What is measured:** all metrics are computed from these patty outputs. Pixel-level numbers are descriptive only.
 
 ## 4. Split protocols
@@ -77,6 +78,17 @@ For each variant we report RMSE, MAE, bias and R², plus RPD = SD(y)/RMSE. Resul
 - Sensitivity and specificity with `>3%` as the positive (illegal) class.
 - **False-accusation rate**: the share of `C` and `<=3%` patties labelled `>3%`.
 - 3 × 3 confusion matrix.
+
+**T4 (cell: type and level class)**
+
+T4 has 19 classes: `C-0` and the 18 protein × level cells ([ADR-0018](adr/0018-level-classes-psnet19.md)). A patty is correct only if its type **and** its level (1–6 %) are both right. Regressed levels are rounded to the nearest class, so every model gets a T4 score.
+
+- `t4_balanced_accuracy` (**headline**): mean recall over the 19 cells. Chance is 5.3 %.
+- `t4_accuracy` and `t4_macro_f1`. Plain accuracy is higher, because a quarter of the patties are controls.
+- `t4_se_<cell>`: recall per cell.
+- `t4_level_accuracy`, also per protein: the level class alone, read from the output of the true protein, so typing errors do not count. Chance is 16.7 %.
+- `t4_level_within_1`: the same, counting errors of one level (1 % w/w) as correct.
+- `t4_log_loss`, for models with level-class probabilities.
 
 **Comparability metrics**
 
@@ -161,6 +173,8 @@ PSNet remains part of M6.
 | **E7** | Permutation control | PSNet, B1 | P1 repeat 0 | Chance-level check ([§7](#7-statistics)) |
 | **E8** | Instrument fusion | PSNet-HSI ⊕ PSNet-mNIR; B1-HSI ⊕ B1-mNIR | P1, P2, P3 | Late fusion of patty probabilities and levels ([04 §14](04-method-psnet.md#14-instrument-fusion)); H5 |
 | **E9** | Improvement ladder (conditional) | PSNet rungs R1–R4 | P1, P2, then confirmation repeats | Run only if a target of [§11](#11-targets-against-the-published-results) or H1 is missed ([§12](#12-improvement-ladder)) |
+| **E10** | Level classes (exploratory) | PSNet-19 | P1, P2, P3, and E7 on P1 repeat 0 | T4 over 19 classes against the primary PSNet and B1+B3; loss and validation diagrams ([04 §16](04-method-psnet.md#16-level-class-variant-psnet-19)) |
+| **E11** | Combined model and level distance loss (exploratory) | B1 type + PSNet-19 level, μ ∈ {0, 1, 4} | P1 for every μ; P2, P3 and E7 for the chosen one | Does B1's type repair PSNet-19's weak cells, and does a distance-aware level loss help? μ is chosen on inner validation ([04 §17](04-method-psnet.md#17-combined-model-and-level-distance-loss)) |
 
 **Order of execution:** E0 → E1 (gate) → E7 → E2 → E3 → E4 → E5 → E6 → E8 → E9 (only if triggered).
 
@@ -224,6 +238,8 @@ Every evaluation run writes machine-readable outputs ([06 §7](06-software-archi
 - E0 day-probe PCA.
 - Band importance.
 - Contact sheet of chemical maps.
+- Loss and validation diagrams of every trained network: `loss.png` (total, type and level loss), `validation.png` (accuracy per epoch) and `loss_per_fit.png`. A median over fits is drawn only while at least half of the fits are still training.
+- For PSNet-19: the 19 × 19 confusion matrix and the level confusion matrix per protein.
 
 **Required caveat**, verbatim in every results summary:
 
@@ -672,5 +688,101 @@ They were made by `full-run` with the presets of ADR-0012.
 - Seed averaging changes nothing that matters, so PSNet's gap is not a variance problem.
 - R1 still misses every HSI target that the single network missed. Under P2, SP within-protein compliance is 66.11%.
 - R2–R4, the fresh-repeat confirmation (P1 repeats 5–9, P2 seeds 10–19), the final models and the full report (tables A–H) all run inside `full-run`. Its R1 step adopts these three HSI runs and re-runs microNIR R1 with the corrected preset.
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 23. Level classes with PSNet-19 (E10)
+
+Completed 2026-12-22 with `configs/psnet19_hsi.yaml` and the rules of [ADR-0018](adr/0018-level-classes-psnet19.md), which were fixed before the first run. The results are exploratory: they do not change H1–H5, the targets or the ladder. The runs were made from an uncommitted working tree on top of `581c07e` (`git_dirty: true`).
+
+- P1: `runs/20261222-113002_psnet19-hsi_p1/`
+- E7 control: `runs/20261222-115141_psnet19-hsi-permuted_p1/`
+- P2: `runs/20261222-115310_psnet19-hsi_p2/`
+- P3: `runs/20261222-120028_psnet19-hsi_p3/`
+- Loss, validation and confusion diagrams: `outputs/20261222-120844_psnet19/figures/models/psnet19_hsi/`
+
+**T4: type and level class both right (19 classes, chance 5.3 %)**
+
+All three models use identical folds. The levels of PSNet and B3 are regressed and rounded to the nearest class.
+
+| Model | P1 balanced accuracy | P2 balanced accuracy | P3 balanced accuracy | P1 accuracy |
+|---|---:|---:|---:|---:|
+| **PSNet-19** | **73.16%** ± 2.23 pp | **70.61%** | 0.70% | 77.92% |
+| PSNet (regression) | 46.68% ± 2.15 pp | 45.00% | 0.53% | 56.75% |
+| B1+B3 | 67.02% ± 2.01 pp | 68.13% | 11.75% | 73.33% |
+
+**The parts of the decision, P1**
+
+| Metric | PSNet-19 | PSNet | B1+B3 |
+|---|---:|---:|---:|
+| Protein type (T1), balanced accuracy | 86.17% | 85.08% | **98.00%** |
+| Level class, true protein known | **85.89%** | 54.11% | 66.89% |
+| Level within ± 1 % w/w, true protein known | 94.78% | 86.11% | **98.89%** |
+| Level RMSE (T2, % w/w) | 0.947 | 1.135 | **0.597** |
+| Compliance (T3), macro-F1 | 0.9329 | 0.8701 | **0.9607** |
+
+- **Against the primary PSNet:** T4 balanced accuracy rises by 26.5 pp (corrected t-test, p < 0.001). The gain comes from the level; the type is unchanged (+1.1 pp, two-sided p = 0.57).
+- **Against B1+B3:** +6.1 pp, which is not significant (two-sided p = 0.11). B1 is still much better at the type, and B3 makes smaller level errors.
+- **Uncertainty:** the 95 % bootstrap interval of T4 balanced accuracy in P1 is 68.9–77.2 %.
+- **Weakest cells (P1 recall):** CP-1 22 %, PP-1 24 %, SP-4 34 %, SP-6 40 %, CP-2 56 %. PP-1 is mostly read as soybean 1–2 %.
+- **Permutation control (E7):** type balanced accuracy 21.25 % (allowed 18–32 %) and T4 3.42 % (chance 5.3 %). There is no sign of leakage.
+
+**Loss and validation diagrams.** Validation loss falls and then flattens, without rising again, so there is no visible overfitting. It lies **below** the training loss because the two are measured differently: training loss is per augmented pixel, with dropout and label smoothing, while validation loss is per patty after averaging up to 1,024 pixels. In P1, 15 of 25 fits used all 60 epochs; their loss had levelled off by then.
+
+**The level is tied to the acquisition day**
+
+- 14 of the 18 protein cells were measured on **one day only**. Under P3, 140 of the 180 protein patties therefore belong to a class the model has never seen, and it cannot name them.
+- For the 40 patties whose cell also occurs on another day, the level was right in **0 of 40** cases.
+- The soybean errors follow the position of the level within its day. Held-out levels 1, 2, 3 are read as 4, 5, 6 (90–100 % of patties), and 5, 6 as 2, 3 (80–90 %). SP-4 is read as 6 % on `250128`, where it was the highest level, and as 1 % on `250130`, where it was the lowest. This suggests that day conditions, not only the amount of protein, drive the level output. It is an observation, not a test.
+- Knowing only the day would already give 36.7 % T4 balanced accuracy (always naming the most frequent cell of that day). The P1 value must be read against that number as well as against 5.3 %.
+- **Conclusion:** P1 and P2 show that PSNet-19 separates the 19 classes **within the measured days**. They do not show that it can read the level of a patty measured on a new day. That needs every level measured on several days.
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 24. Combined model (E11)
+
+Completed 2026-12-23 under [ADR-0019](adr/0019-combined-type-and-level-models.md) and [ADR-0020](adr/0020-level-steered-by-b3.md). **Exploratory:** the idea of combining B1 and PSNet-19 came after their test results were known. Every setting was chosen on inner-validation patties. The runs come from an uncommitted working tree (`git_dirty: true`).
+
+**T4: type and level class both right (19 classes, chance 5.3 %), balanced accuracy**
+
+| Model | P1 | P2 | P3 |
+|---|---:|---:|---:|
+| PSNet-19 | 73.16% | 70.61% | 0.70% |
+| B1+B3 (levels rounded) | 67.02% | 68.13% | **11.75%** |
+| Combined: B1 type + PSNet-19 level | 85.23% | 83.57% | 3.33% |
+| **Combined, level steered by B3** (s = 1.5) | **88.91%** | **88.83%** | 4.39% |
+
+**The parts of the decision, P1**
+
+| Metric | B1+B3 | PSNet-19 | Combined | Combined, steered |
+|---|---:|---:|---:|---:|
+| Protein type (T1), balanced accuracy | 98.00% | 86.17% | 98.00% | 98.00% |
+| Level class, true protein known | 66.89% | 85.89% | 85.89% | **90.22%** |
+| Level within ± 1 % w/w, true protein known | **98.89%** | 94.78% | 94.78% | 96.78% |
+| Level RMSE (T2, % w/w) | 0.597 | 0.947 | 0.747 | **0.498** |
+| Compliance (T3), macro-F1 | 0.9607 | 0.9329 | 0.9592 | **0.9717** |
+
+- **Combining works.** The combined model gains 12.1 pp over PSNet-19 (corrected t-test, two-sided p < 0.001). PP-1 rises from 24 % to 94 % and SP-6 from 40 % to 96 %.
+- **Steering adds 3.7 pp** in P1 (p = 0.10, not significant) and 5.3 pp in P2. The 95 % interval of the steered model in P1 is 85.1–92.1 %.
+- **Per-fold check (ADR-0020, point 3):** choosing the width separately in every fold gives 87.86 % in P1. So the gain does not come from the pooled choice alone.
+- **Permutation control:** T4 4.30 % for the combined and 5.35 % for the steered model (chance 5.3 %); type 24.17 %.
+
+**Level distance loss: no gain**
+
+| μ | Inner validation, combined T4 (used for the choice) | Test P1, combined T4 | Test P1, PSNet-19 alone |
+|---:|---:|---:|---:|
+| **0 (kept)** | 83.02% | 85.23% | 73.16% |
+| 1 | 82.60% | 85.12% | 72.25% |
+| 4 | 83.02% | 84.49% | 70.63% |
+
+The tie between μ = 0 and μ = 4 keeps the smaller μ. Most level mistakes of PSNet-19 are one level, which a distance term barely punishes. Mistakes of two levels or more stayed as common on the test patties (5.2 %, 4.9 % and 5.1 % for μ = 0, 1 and 4).
+
+**Width chosen on inner validation (P1):** none 83.0 %, 4: 85.5 %, 3: 87.0 %, 2: 87.4 %, **1.5: 87.9 %**, 1: 85.3 %, 0.75: 82.6 %, 0.5: 75.2 %.
+
+**Remaining weak cells (steered, P1 recall):** CP-5 64 %, CP-1 74 %, CP-2 and CP-6 80 %, PP-5 82 %. Steering helps SP-4 (64 → 94 %) and CP-2 (56 → 80 %) but costs CP-5 (74 → 64 %), CP-6 (88 → 80 %) and SP-1 (96 → 90 %).
+
+**A new day is still not solved.** Under P3 the steered model is right for 4.4 %, below B1+B3 (11.8 %). As in [§23](#23-level-classes-with-psnet-19-e10), 14 of the 18 protein cells were measured on one day only.
+
+Runs: `runs/20261222-234717_combined-b1-psnet19_{p1,p2,p3}/`, `runs/20261223-004311_combined-b1-psnet19-steered_p1/`, `runs/20261223-004348_combined-b1-psnet19-steered_{p2,p3}/`, and the matching `-permuted` and `-d1`, `-d4` runs.
 
 > All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

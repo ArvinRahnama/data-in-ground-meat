@@ -11,7 +11,7 @@ PSNet is a compact multi-task **1D convolutional network** (≈ 0.1 M parameters
 - **Training:** it learns from all masked HSI pixels of the training patties. Every pixel inherits its patty's labels.
 - **Patty decision:** it aggregates the predictions of **all** the patty's pixels.
 
-The same network reads microNIR scans ([§10](#10-micronir-variant)), and the two instruments can be fused at the patty level ([§14](#14-instrument-fusion)). If PSNet misses its targets, it may be improved only through the pre-declared rungs of [§15](#15-improvement-ladder-rungs).
+The same network reads microNIR scans ([§10](#10-micronir-variant)), and the two instruments can be fused at the patty level ([§14](#14-instrument-fusion)). If PSNet misses its targets, it may be improved only through the pre-declared rungs of [§15](#15-improvement-ladder-rungs). A variant that names the exact level class (1–6 %) is specified in [§16](#16-level-class-variant-psnet-19).
 
 ```
 pixel spectrum (256 bands, reflectance)
@@ -270,3 +270,58 @@ The ladder's governance (trigger, stop rule, confirmation) is defined in [05 §1
 - **Type:** `p = w · p_PSNet + (1 − w) · p_B1`.
 - **Level:** `ŷ[k] = w · ŷ_PSNet[k] + (1 − w) · ŷ_B3[k]`.
 - **Choosing `w`:** `w ∈ {0, 0.25, 0.5, 0.75, 1}` per fold, by inner-validation log-loss on calibrated probabilities (B1 is temperature-calibrated). Ties prefer 0.5, then the weight closest to it. PSNet is the best configuration of R1–R3 by inner-validation balanced accuracy ([ADR-0014](adr/0014-ladder-revision-and-calibrated-stacking.md), [ADR-0016](adr/0016-rung-comparison-by-inner-accuracy.md)). For this choice, B1 and B3 are refitted on the fold's inner-train patties, so that they predict the inner-validation patties out-of-sample. The outer prediction uses B1 and B3 fitted on the full outer-training set.
+
+## 16. Level-class variant (PSNet-19)
+
+PSNet-19 names the protein type **and** the exact level of a patty. The decision and its limits are recorded in [ADR-0018](adr/0018-level-classes-psnet19.md). Preset: `configs/psnet19_hsi.yaml`.
+
+**Classes.** 4 protein types; pea, soybean and chickpea have 6 level classes each (1–6 %), and the control is always 0 %. That gives 1 + 3 × 6 = **19 classes**, which are the cells of [05 §2](05-evaluation-protocol.md#2-ground-truth).
+
+```
+64-d embedding
+  ├─ type head  → 4 logits          p(type)
+  └─ level head → 3 × 6 logits      p(level | type) for PP, SP, CP
+p(control) = p(C)        p(protein, level) = p(protein) · p(level | protein)
+```
+
+| Item | Primary PSNet | PSNet-19 |
+|---|---|---|
+| `training.level_output` | `regression` | `classes` |
+| Level head | Linear(64→3), % w/w | Linear(64→18), read as 3 × 6 logits |
+| Parameters | 107,879 | 108,854 |
+| Level loss | masked Huber | cross-entropy of the true protein's level class, 0 for controls, averaged over the batch |
+| `level_loss_weight` (λ) | 0.5 | 1.0 |
+| Everything else ([§3](#3-input-pipeline), [§4](#4-network-architecture), [§6](#6-training)) | — | identical |
+
+**Loss.** `L = CE_ls(type) + λ · (1/B) Σ CE_ls(level | true protein)`. With λ = 1 and no smoothing this is the negative log-likelihood of the 19 classes. Early stopping uses the same sum on the patty-level probabilities of the inner-validation patties, without smoothing.
+
+**Patty decision**
+
+| Output | Rule |
+|---|---|
+| Type (T1) | `t̂ = argmax` of the mean pixel type probabilities, as in [§7](#7-inference-and-patty-decisions) |
+| Level class (T2, T4) | `argmax` of the mean pixel level probabilities of `t̂`; 0 for the control |
+| Compliance (T3) | level class 1–3 → `<=3%`; 4–6 → `>3%` |
+| Pixel level, for maps | the expected level `Σ k · p(k | type)`, a continuous value |
+
+**Training log.** For every epoch: `train_loss`, `train_type_loss`, `train_level_loss`, `val_loss`, `val_type_loss`, `val_level_loss`, and the inner-validation accuracies `val_type_accuracy` (balanced, 4 classes), `val_level_accuracy` (6 classes, true protein known) and `val_cell_accuracy` (balanced, 19 classes). The primary PSNet logs the same columns, with its Huber loss as the level part.
+
+## 17. Combined model and level distance loss
+
+Both are defined in [ADR-0019](adr/0019-combined-type-and-level-models.md) and are exploratory.
+
+**Combined model.** B1 ([05 §6](05-evaluation-protocol.md#6-baselines-reference-models)) gives the type `t̂` and its probabilities. PSNet-19 gives the level: the `argmax` of its mean pixel level probabilities for `t̂`. The control has level 0. Nothing is fitted to combine them. The run is made by `combine --type-run <B1 run> --level-run <PSNet-19 run>`.
+
+**Level distance loss.** `training.level_distance_weight` (μ) adds a term that grows with the size of a level mistake:
+
+`L_level = CE_ls(level | true protein) + μ · Σ_k (F_k − 1[k ≥ y])²`, with `F_k = Σ_{j ≤ k} p(level = j | true protein)`
+
+| Confident mistake | Cross-entropy | Distance term |
+|---|---|---|
+| none | 0 | 0 |
+| one level | same for every wrong level | 1 |
+| three levels | same for every wrong level | 3 |
+
+Presets: `psnet19_hsi.yaml` (μ = 0), `psnet19_hsi_d1.yaml` (μ = 1) and `psnet19_hsi_d4.yaml` (μ = 4). `combine` accepts several level runs and keeps the one with the best inner-validation T4 balanced accuracy.
+
+**Steering by B3** ([ADR-0020](adr/0020-level-steered-by-b3.md)). B3's regressed level `ŷ` for the protein B1 named can steer PSNet-19's level classes: `p*(k) ∝ p(k | protein) · exp(−(k − ŷ)² / (2 s²))`. The level is the `argmax` of `p*`. The width `s` is one number for all folds, chosen on P1 inner validation: **s = 1.5 % w/w**. Use `combine … --level-width inner` to choose it, or `--level-width 1.5` to fix it.
