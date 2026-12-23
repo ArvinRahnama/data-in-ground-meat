@@ -1,4 +1,4 @@
-"""Patty-level metrics for tasks T0–T3 and the comparability metrics (05 section 5).
+"""Patty-level metrics for tasks T0–T4 and the comparability metrics (05 section 5).
 
 All functions take a predictions table with the columns of ``predictions.csv`` (06 section 7):
 ``true_type``, ``true_level``, ``true_compliance``, ``pred_type``, ``p_C … p_CP``,
@@ -16,7 +16,7 @@ import pandas as pd
 from numpy.typing import ArrayLike, NDArray
 from sklearn.metrics import f1_score
 
-from data_in_beef.domain import LEGAL_LIMIT_PCT, LEVEL_THRESHOLD, LEVELS, Compliance
+from data_in_beef.domain import ALL_CELLS, LEGAL_LIMIT_PCT, LEVEL_THRESHOLD, LEVELS, Compliance
 
 __all__ = [
     "COMPLIANCE_LABELS",
@@ -27,12 +27,16 @@ __all__ = [
     "compute_metrics",
     "confusion",
     "headline_metrics",
+    "level_classes",
     "per_cell_accuracy",
+    "predicted_cells",
     "regression_summary",
     "t0_metrics",
     "t1_metrics",
     "t2_metrics",
     "t3_metrics",
+    "t4_metrics",
+    "true_cells",
 ]
 
 TYPE_LABELS = ("C", "PP", "SP", "CP")
@@ -224,6 +228,77 @@ def per_cell_accuracy(table: pd.DataFrame) -> dict[str, float]:
     }
 
 
+def level_classes(levels: ArrayLike) -> NDArray[np.int64]:
+    """Return the level class (1-6) nearest to each predicted level in % w/w.
+
+    Classified levels are integers already, so only regressed levels are rounded.
+    """
+    rounded = np.rint(np.asarray(levels, dtype=np.float64))
+    return np.clip(rounded, LEVELS[0], LEVELS[-1]).astype(np.int64)
+
+
+def _cells(types: Iterable[Any], levels: ArrayLike) -> list[str]:
+    return [
+        "C-0" if kind == "C" else f"{kind}-{level}"
+        for kind, level in zip(types, level_classes(levels), strict=True)
+    ]
+
+
+def true_cells(table: pd.DataFrame) -> list[str]:
+    """Return the true cell of every row, e.g. ``"PP-3"``, or ``"C-0"`` for control."""
+    return _cells(table["true_type"], table["true_level"])
+
+
+def predicted_cells(table: pd.DataFrame) -> list[str]:
+    """Return the predicted cell of every row: predicted type and nearest level class."""
+    return _cells(table["pred_type"], table["pred_level"])
+
+
+def _cell_balanced_accuracy(table: pd.DataFrame) -> float:
+    """Return the mean over the cells present of the share with type and level class right."""
+    level_right = level_classes(table["pred_level"]) == table["true_level"].to_numpy()
+    control = (table["true_type"] == "C").to_numpy()
+    correct = (table["pred_type"] == table["true_type"]).to_numpy() & (control | level_right)
+    keys = [table["true_type"], table["true_level"]]
+    return float(pd.Series(correct, index=table.index).groupby(keys).mean().mean())
+
+
+def t4_metrics(table: pd.DataFrame) -> dict[str, float]:
+    """Return cell (T4) metrics: protein type and level class (1-6 %) together, 19 classes.
+
+    ``t4_accuracy``, ``t4_balanced_accuracy``, ``t4_macro_f1`` and the recalls
+    ``t4_se_<cell>`` need the type **and** the level class to be right.
+    ``t4_level_accuracy`` (also per protein) and ``t4_level_within_1`` read the level output
+    of the true protein, so they judge the level alone. ``t4_log_loss`` is reported when the
+    model gives level-class probabilities. Regressed levels are rounded to the nearest
+    class, so every model can be compared.
+    """
+    summary = classification_summary(true_cells(table), predicted_cells(table), ALL_CELLS, "t4")
+    metrics = {k: v for k, v in summary.items() if not k.startswith("t4_sp_")}
+    metrics["t4_balanced_accuracy"] = _cell_balanced_accuracy(table)
+    errors = []
+    for label in PROTEIN_LABELS:
+        subset = table[table["true_type"] == label]
+        error = np.abs(level_classes(subset[f"lvl_{label}"]) - subset["true_level"].to_numpy())
+        metrics[f"t4_level_accuracy_{label}"] = _ratio(int((error == 0).sum()), len(error))
+        errors.append(error)
+    pooled = np.concatenate(errors)
+    metrics["t4_level_accuracy"] = _ratio(int((pooled == 0).sum()), len(pooled))
+    metrics["t4_level_within_1"] = _ratio(int((pooled <= 1).sum()), len(pooled))
+    if "plvl_PP_1" in table.columns and len(table):
+        proba = [
+            row[f"p_{row['true_type']}"]
+            * (
+                1.0
+                if row["true_type"] == "C"
+                else row[f"plvl_{row['true_type']}_{int(row['true_level'])}"]
+            )
+            for row in table.to_dict("records")
+        ]
+        metrics["t4_log_loss"] = float(-np.mean(np.log(np.clip(proba, _LOG_EPS, 1.0))))
+    return metrics
+
+
 def compute_metrics(table: pd.DataFrame) -> dict[str, float]:
     """Return every scalar metric of a predictions table as one flat dictionary."""
     if "task" in table.columns:
@@ -245,7 +320,14 @@ def compute_metrics(table: pd.DataFrame) -> dict[str, float]:
             return metrics
         raise ValueError("a prediction table must contain exactly one supported task")
     metrics = {}
-    for function in (t1_metrics, t0_metrics, t2_metrics, t3_metrics, comparability_metrics):
+    for function in (
+        t1_metrics,
+        t0_metrics,
+        t2_metrics,
+        t3_metrics,
+        t4_metrics,
+        comparability_metrics,
+    ):
         metrics.update(function(table))
     metrics.update(per_cell_accuracy(table))
     return metrics
@@ -274,4 +356,5 @@ def headline_metrics(table: pd.DataFrame) -> dict[str, float]:
         "t2_rmse": float(np.sqrt(np.mean(error**2))) if error.size else float("nan"),
         "t3_macro_f1": t3["t3_macro_f1"],
         "t0_sensitivity_1": _ratio((at_one["pred_type"] != "C").sum(), len(at_one)),
+        "t4_balanced_accuracy": _cell_balanced_accuracy(table),
     }

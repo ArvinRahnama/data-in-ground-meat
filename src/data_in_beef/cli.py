@@ -688,6 +688,51 @@ def _handle_fuse(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _level_width(value: str) -> float | str | None:
+    """Parse ``--level-width``: ``none``, ``inner`` or a positive width in % w/w."""
+    if value in ("none", "inner"):
+        return None if value == "none" else value
+    try:
+        width = float(value)
+    except ValueError:
+        width = 0.0
+    if not 0 < width < float("inf"):
+        raise argparse.ArgumentTypeError("use 'none', 'inner' or a positive number")
+    return width
+
+
+def _combine_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the options of ``combine``."""
+    parser.add_argument(
+        "--type-run", type=Path, required=True, metavar="RUN", help="run that names the protein"
+    )
+    parser.add_argument(
+        "--level-run",
+        type=Path,
+        required=True,
+        nargs="+",
+        metavar="RUN",
+        help="PSNet-19 run that names the level; of several, the best on inner validation is used",
+    )
+    parser.add_argument(
+        "--level-width",
+        type=_level_width,
+        default=None,
+        metavar="none|inner|PCT",
+        help="steer the level with the type run's regressed level: a width in %% w/w, or "
+        "'inner' to choose it on inner validation (default: none)",
+    )
+
+
+def _handle_combine(args: argparse.Namespace) -> int:
+    """Join the type of one run with the level classes of another."""
+    from data_in_beef.experiments.combine import run_combination  # noqa: PLC0415
+
+    run = run_combination(_paths(args), args.type_run, args.level_run, level_width=args.level_width)
+    print(f"combined: {run}")
+    return EXIT_OK
+
+
 def _report_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the options of ``report``."""
     parser.add_argument(
@@ -791,6 +836,8 @@ COMMANDS: tuple[Command, ...] = (
             _maps_arguments, _handle_maps),
     Command("fuse", "fuse or stack two completed runs with identical splits", "M9",
             _fuse_arguments, _handle_fuse),
+    Command("combine", "join the protein type of one run with the level classes of another", "M12",
+            _combine_arguments, _handle_combine),
     Command("report", "build tables, figures, hypothesis tests and targets across runs", "M10",
             _report_arguments, _handle_report),
 )  # fmt: skip

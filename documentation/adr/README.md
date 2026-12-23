@@ -24,6 +24,9 @@ An ADR records one significant decision: its context, the decision itself, its c
 | [0015](0015-parallel-folds-and-process-runtime.md) | Parallel fold workers and process runtime settings | Accepted |
 | [0016](0016-rung-comparison-by-inner-accuracy.md) | Ladder rungs are compared by inner-validation balanced accuracy | Accepted |
 | [0017](0017-reuse-or-fresh-runs.md) | Every full run asks: reuse earlier results or start fresh | Accepted |
+| [0018](0018-level-classes-psnet19.md) | PSNet-19: protein type and level class as 19 classes | Accepted |
+| [0019](0019-combined-type-and-level-models.md) | Combined model: B1 names the protein, PSNet-19 names the level | Accepted |
+| [0020](0020-level-steered-by-b3.md) | B3 steers the level class of the combined model | Accepted |
 
 ## Template
 

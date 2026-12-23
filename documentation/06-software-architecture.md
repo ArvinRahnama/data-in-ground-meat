@@ -21,6 +21,8 @@
 │   ├── baseline_micronir.yaml
 │   ├── psnet_hsi.yaml              E2 defaults (04 §11)
 │   ├── psnet_micronir.yaml
+│   ├── psnet19_hsi.yaml            E10: type and level class, 19 classes (04 §16)
+│   ├── psnet19_hsi_d1.yaml, _d4    E11: the same with a level distance loss (04 §17)
 │   └── ablations/                  E4 variants, each a small override of psnet_hsi.yaml
 ├── src/data_in_beef/
 │   ├── __init__.py                 version, public re-exports
@@ -52,14 +54,18 @@
 │   │   └── baselines.py            PlsDa, PcaLda, PlsrLevel, ReferenceHierarchy
 │   ├── training/
 │   │   ├── sampling.py             per-epoch pixel sampler (k per patty), torch Dataset
-│   │   ├── losses.py               multi-task loss with level mask (04 §5)
+│   │   ├── losses.py               multi-task losses: level regression (04 §5) or classes (04 §16)
+│   │   ├── validation.py           patty-level inner-validation loss and accuracies
 │   │   └── trainer.py              loop, early stopping, AMP, checkpointing, training log
 │   ├── inference.py                pixel inference + patty aggregation + decisions (04 §7)
 │   ├── evaluation/
-│   │   ├── metrics.py              T0–T3 metrics (05 §5), pure NumPy / pandas
+│   │   ├── metrics.py              T0–T4 metrics (05 §5), pure NumPy / pandas
 │   │   ├── statistics.py           cluster bootstrap, corrected t-test, McNemar, Holm, Wilson
 │   │   ├── reporting.py            tables (Markdown / CSV) and standard figures
+│   │   ├── plotting.py             shared colours, axis style, heatmap and saving
 │   │   ├── figures.py              per-run and cross-model PNG figures from saved run files
+│   │   ├── cell_figures.py         19-class and per-protein level confusion matrices (T4)
+│   │   ├── learning_curves.py      loss and validation diagrams from training_log.csv
 │   │   ├── export.py               copies every figure and table into outputs/<stamp>_<name>/
 │   │   └── audit_reporting.py      E0 reference drift, tables, figures and audit report
 │   ├── interpretation/
@@ -71,6 +77,7 @@
 │   │   ├── baselines.py            E1 suite and E7 label permutation orchestration
 │   │   ├── final.py                final all-patty model
 │   │   ├── fuse.py                 late fusion / stacking of two completed runs (04 §14, R4)
+│   │   ├── combine.py              type of one run + level classes of another (04 §17)
 │   │   ├── complete.py             ladder, confirmation, final models and full report
 │   │   ├── pipeline.py             `full-run`: resumable end-to-end stage table (§9)
 │   │   ├── provenance.py           does a completed run still match the current preset?
@@ -148,7 +155,7 @@ graph TD
   - `utils` imports `errors` and the root;
   - `errors` imports nothing.
 - Only `experiments`, `cli` and `config` may read config files or environment variables. Everything else receives typed config objects.
-- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.figures`, `evaluation.export`, `experiments.pipeline` (its state file), `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `evaluation.ablation_reporting`, `interpretation.maps`, `interpretation.band_importance` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
+- Only `data`, `utils.runs`, `evaluation.reporting`, `evaluation.plotting` (which saves every figure), `evaluation.figures`, `evaluation.export`, `experiments.pipeline` (its state file), `evaluation.audit_reporting`, `evaluation.baseline_reporting`, `evaluation.psnet_reporting`, `evaluation.robustness_reporting`, `evaluation.ablation_reporting`, `interpretation.maps`, `interpretation.band_importance` and `models.*.save/load` may touch the file system. Orchestration delegates output writing to these modules; `utils.logging_setup` owns log files and `splits` owns split JSON I/O.
 - `torch` may be imported only in `spectra.preprocess_torch`, `spectra.augment`, `models.psnet*`, `training`, `inference`, `interpretation`, `utils.seeding` (which seeds torch) and `utils.runtime` (which limits torch threads, importing it only when it is already loaded). `utils/__init__.py` must not re-export `seeding`, so that importing `utils` (as `cli` does) never loads torch.
 
 ## 5. Core types and interfaces
@@ -224,6 +231,7 @@ class PattyPredictions:
     type_proba: NDArray[np.float64]        # (n, 4), order of Protein
     level_by_protein: NDArray[np.float64]  # (n, 3), order PP, SP, CP; % w/w
     n_instances: NDArray[np.int32]         # (n,)
+    level_proba: NDArray[np.float64] | None  # (n, 3, 6), PSNet-19 only
 
     def decisions(self) -> pd.DataFrame: ...   # pred_type, pred_level, pred_compliance (04 §7)
 
@@ -308,7 +316,8 @@ runs/20261201-143012_psnet-hsi_p1/
 ├── predictions_val.csv       inner-validation patties per fold (input to fusion and stacking weights)
 ├── fold_metrics.csv          one row per fold: all scalar metrics (input to the corrected t-test)
 ├── metrics.json              per protocol: mean, sd, 95 % CI of every metric
-├── training_log.csv          PSNet: repeat, fold, epoch, train_loss, val_loss, lr, seconds
+├── training_log.csv          PSNet: repeat, fold, epoch, lr, seconds, training and validation
+│                             loss (total, type, level), validation accuracies (04 §16)
 ├── instance_outputs/         optional: r{repeat}_{code}.npz → type_proba (n,4) f16, level (n,3) f16
 ├── models/                   r{repeat}_f{fold}.pt: weights + standardisation stats + config + provenance
 ├── figures/
@@ -322,6 +331,9 @@ runs/20261201-143012_psnet-hsi_p1/
 protocol, repeat, fold, code, cell, day, true_type, true_level, true_compliance,
 pred_type, p_C, p_PP, p_SP, p_CP, lvl_PP, lvl_SP, lvl_CP, pred_level, pred_compliance, n_instances
 ```
+
+PSNet-19 runs (`*_psnet19-hsi_*`) add `pred_cell` (e.g. `PP-3`) and the 18 level-class
+probabilities `plvl_<protein>_<level>`, each given that protein ([04 §16](04-method-psnet.md#16-level-class-variant-psnet-19)).
 
 `predictions_val.csv` has the same columns. It always holds predictions from a model fitted on the fold's `train` patties only. PSNet produces it naturally. Baselines, which select components on `train ∪ val`, produce it with one extra fit on `train`.
 
@@ -408,7 +420,8 @@ outputs/<YYYYmmdd-HHMMSS>_<name>/
 ├── manifest.json             the runs the export was made from
 ├── figures/comparison/       T1, T2, T3 by model and protocol; detection by level; ablations; S1
 ├── figures/models/<model>/<protocol>/  confusion_type, confusion_compliance, levels, cells,
-│                             per_day (P3), training (PSNet) PNGs
+│                             per_day (P3), PSNet loss, validation, loss_per_fit (training for
+│                             older logs), PSNet-19 confusion_cells, confusion_levels PNGs
 ├── figures/{controls,ablations,ladder,confirmation,audit,maps,importance}/
 ├── tables/                   metrics_by_model, ablations, sensitivity_s1, importance (.csv, .md)
 ├── data/models/<model>/<protocol>/  predictions.csv, metrics.json, fold_metrics.csv
@@ -455,7 +468,7 @@ flowchart LR
 | `full-run` | Runs every stage end to end: catalogue and cache, E0, baselines, PSNet, controls, microNIR, fusion, ablations, maps, importance, S1, the E3/A2/A3 reviews, then the ladder (if triggered), confirmation, final models and the full report. Finally exports every figure and table to `outputs/`. Resumable: a stage is skipped while its runs are complete and its inputs unchanged. With `--adopt`, completed runs are reused only when their saved configuration still matches the current preset; downstream stages of anything re-run are re-run too. Before starting, it asks whether to **reuse** earlier results or start a **fresh** run, which trains every stage and ladder run again, archives the old state and marks replaced runs old ([ADR-0017](adr/0017-reuse-or-fresh-runs.md)); `--reuse`/`--fresh` answer in advance and are required without a terminal. Refuses to start while another experiment is writing to `runs/` | `--device`, `--reuse` \| `--fresh`, `--adopt YAML`, `--state DIR`, `--out DIR`, `--dry-run`, `--no-ladder`, `--only STAGE …`, `--no-export`, `--workers N\|auto`, `--force` |
 | `status` | Shows each stage as done, adopt, run or rerun, with the reason; `--fresh` shows the fresh plan | `--state`, `--adopt`, `--fresh` |
 | `export` | Copies and draws every figure and table of a pipeline state (or a manifest) into a new `outputs/<stamp>_<name>/` folder with a `README.md` index | `--state` or `--manifest`, `--out`, `--name` |
-| `plots` | Draws the figures of any completed run (confusion matrices, level scatter, per-cell accuracy, held-out days, learning curves) | `RUN …`, `--out` |
+| `plots` | Draws the figures of any completed run (confusion matrices, level scatter, per-cell accuracy, held-out days, loss and validation diagrams) | `RUN …`, `--out` |
 | `runs` | Lists run directories with completion state and T1/T2/T3 means | `--filter`, `--all` |
 | `doctor` | Checks Python, packages, CUDA, dataset, cache and folders | `--data-root` |
 
@@ -474,6 +487,7 @@ flowchart LR
 | `importance` | Band importance for a run | `--run` |
 | `maps` | Chemical maps from a run's instance outputs | `--run`, `--codes` |
 | `fuse` | Late fusion (E8) or stacking (R4) of two completed runs with identical splits → a new run directory | `RUN_A RUN_B`, `--weights {equal,inner}` |
+| `combine` | Protein type of one run with the level classes of a PSNet-19 run ([ADR-0019](adr/0019-combined-type-and-level-models.md)) → a new run directory. Of several level runs, the best on inner validation is used, and all scores are saved in `level_selection.csv`. `--level-width` lets the type run's regressed level steer the level class ([ADR-0020](adr/0020-level-steered-by-b3.md)) | `--type-run RUN`, `--level-run RUN …`, `--level-width {none,inner,PCT}` |
 | `report` | E3 robustness, A2 augmentation and A3 channel comparisons; with `--manifest`, the full tables A–H, hypotheses and targets | `RUN …` or `--manifest`, `--section {all,robustness,augmentation,channels}`, `--out` |
 
 ## 10. Caches

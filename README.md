@@ -114,7 +114,7 @@ python -m data_in_beef full-run --adopt configs/full_run.yaml --device cuda   # 
 - **Ladder:** rungs extend the best configuration so far by inner-validation balanced accuracy, B1 probabilities are calibrated, and an exhausted ladder is not confirmed ([ADR-0014](documentation/adr/0014-ladder-revision-and-calibrated-stacking.md), [ADR-0016](documentation/adr/0016-rung-comparison-by-inner-accuracy.md)).
 - **Outputs:** every figure and table ends up in a new folder `outputs/<YYYYmmdd-HHMMSS>_full-run/`, whose `README.md` holds the headline table and an index. The folder contains:
   - `figures/comparison/`: all models × protocols
-  - `figures/models/<model>/<protocol>/`: confusion matrices, level scatter, per-cell accuracy, held-out days, learning curves
+  - `figures/models/<model>/<protocol>/`: confusion matrices, level scatter, per-cell accuracy, held-out days, loss and validation diagrams
   - `figures/audit/`, `figures/maps/` and `figures/importance/`
   - `tables/`, and `report/` (the full report)
 
@@ -159,6 +159,22 @@ python -m data_in_beef evaluate --config configs/psnet_hsi.yaml --protocol p2 --
 python -m data_in_beef evaluate --config configs/psnet_hsi_p3.yaml --protocol p3 --device cuda
 python -m data_in_beef train-final --config configs/psnet_hsi.yaml --run runs/<completed-psnet-p1-run> --device cuda
 python -m data_in_beef predict --model runs/<final-run>/model.pt --codes 20304
+```
+
+PSNet-19 names the protein type **and** the exact level (1–6 %), 19 classes in total
+([Method §16](documentation/04-method-psnet.md#16-level-class-variant-psnet-19)). `plots` then draws its
+loss, validation and confusion diagrams into `outputs/plots/<run>/`:
+
+```bash
+python -m data_in_beef evaluate --config configs/psnet19_hsi.yaml --protocol p1 --device cuda
+python -m data_in_beef plots runs/<completed-psnet19-run>
+```
+
+The combined model takes the protein from B1 and the level from PSNet-19, without new training
+([Method §17](documentation/04-method-psnet.md#17-combined-model-and-level-distance-loss)):
+
+```bash
+python -m data_in_beef combine --type-run runs/<completed-b1-run> --level-run runs/<completed-psnet19-run>
 ```
 
 Use `--device cpu` when CUDA is unavailable. Training restores the best

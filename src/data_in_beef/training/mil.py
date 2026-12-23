@@ -18,7 +18,7 @@ from data_in_beef.spectra.augment import AugmentSettings, augment_batch
 from data_in_beef.splits import Fold, validate_fold
 from data_in_beef.training.losses import multitask_loss
 from data_in_beef.training.state import EarlyStopping
-from data_in_beef.training.trainer import validation_loss
+from data_in_beef.training.validation import validation_loss
 from data_in_beef.utils.seeding import seed_everything
 
 logger = logging.getLogger(__name__)

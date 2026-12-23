@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from torch import Tensor, nn
 
-from data_in_beef.domain import LEVEL_PROTEINS, PROTEINS
+from data_in_beef.domain import LEVEL_PROTEINS, LEVELS, PROTEINS
 
 __all__ = ["PSNetNetwork", "SqueezeExcitation"]
 
@@ -50,6 +50,8 @@ class PSNetNetwork(nn.Module):
         Initialisation consumes torch randomness; seed explicitly before construction.
     in_channels : {1, 2}, default 2
         Two channels for the primary model, one for either A3 ablation.
+    level_output : {"regression", "classes"}, default "regression"
+        One continuous level per protein, or six level classes per protein (ADR-0018).
     """
 
     def __init__(
@@ -59,6 +61,7 @@ class PSNetNetwork(nn.Module):
         in_channels: int = 2,
         width_multiplier: float = 1.0,
         task: str = "multitask",
+        level_output: str = "regression",
     ) -> None:
         super().__init__()
         if not 0 <= dropout < 1:
@@ -68,6 +71,9 @@ class PSNetNetwork(nn.Module):
         self.in_channels = in_channels
         if width_multiplier not in (0.5, 1.0, 2.0) or task not in ("multitask", "type", "level"):
             raise ValueError("unsupported width or task")
+        if level_output not in ("regression", "classes"):
+            raise ValueError("level_output must be 'regression' or 'classes'")
+        self.level_classes = len(LEVELS) if level_output == "classes" else None
         c1, c2, c3 = (int(c * width_multiplier) for c in (32, 64, 128))
         self.stem = nn.Sequential(*_block(in_channels, c1, 7))
         self.b1 = nn.Sequential(*_block(c1, c1, 5), nn.MaxPool1d(2))
@@ -76,10 +82,11 @@ class PSNetNetwork(nn.Module):
         self.b4 = nn.Sequential(*_block(c3, c3, 3), SqueezeExcitation(c3))
         self.neck = nn.Sequential(nn.Dropout(dropout), nn.Linear(c3, 64), nn.GELU())
         self.type_head = nn.Linear(64, len(PROTEINS)) if task != "level" else None
-        self.level_head = nn.Linear(64, len(LEVEL_PROTEINS)) if task != "type" else None
+        n_levels = len(LEVEL_PROTEINS) * (self.level_classes or 1)
+        self.level_head = nn.Linear(64, n_levels) if task != "type" else None
 
     def forward(self, channels: Tensor) -> tuple[Tensor, Tensor]:
-        """Return type logits and unbounded protein-specific inclusion levels.
+        """Return type logits and protein-specific levels or level-class logits.
 
         Parameters
         ----------
@@ -90,8 +97,9 @@ class PSNetNetwork(nn.Module):
         -------
         type_logits : (batch, 4) floating-point tensor
             Logits in the order C, PP, SP, CP.
-        level_by_protein : (batch, 3) floating-point tensor
-            PP, SP, CP levels in percent w/w. Clipping belongs to patty decisions.
+        levels : (batch, 3) or (batch, 3, 6) floating-point tensor
+            Regression: PP, SP, CP levels in percent w/w; clipping belongs to patty
+            decisions. Classes: logits of the levels 1-6 % for PP, SP, CP.
         """
         return self.heads(self.encode(channels))
 
@@ -117,4 +125,6 @@ class PSNetNetwork(nn.Module):
             if self.level_head is not None
             else embedding.new_zeros((len(embedding), 3))
         )
+        if self.level_classes is not None:
+            levels = levels.reshape(len(embedding), len(LEVEL_PROTEINS), self.level_classes)
         return logits, levels

@@ -15,6 +15,7 @@ from data_in_beef.cli import (
     EXIT_NOT_IMPLEMENTED,
     EXIT_OK,
     Command,
+    build_parser,
     main,
 )
 
@@ -38,6 +39,7 @@ SPECIFIED_COMMANDS = {
     "importance",
     "maps",
     "fuse",
+    "combine",
     "report",
 }
 
@@ -61,6 +63,7 @@ MINIMAL_ARGUMENTS: dict[str, list[str]] = {
     "importance": ["--run", "runs/example"],
     "maps": ["--run", "runs/example"],
     "fuse": ["runs/a", "runs/b"],
+    "combine": ["--type-run", "runs/a", "--level-run", "runs/b"],
     "report": ["runs/a"],
 }
 
@@ -257,3 +260,16 @@ def test_cancelling_the_question_runs_nothing(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr("builtins.input", lambda prompt: "q")
     assert main(["full-run", "--state", "s"]) == EXIT_OK
     assert started == []
+
+
+@pytest.mark.parametrize(("text", "width"), [("none", None), ("inner", "inner"), ("2", 2.0)])
+def test_level_width_argument(text, width):
+    arguments = ["combine", "--type-run", "a", "--level-run", "b", "--level-width", text]
+    assert build_parser().parse_args(arguments).level_width == width
+
+
+@pytest.mark.parametrize("text", ["0", "-1", "wide", "nan", "inf"])
+def test_invalid_level_width_is_rejected(text):
+    arguments = ["combine", "--type-run", "a", "--level-run", "b", f"--level-width={text}"]
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(arguments)

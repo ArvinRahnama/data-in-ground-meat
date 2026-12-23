@@ -16,7 +16,8 @@ from data_in_beef.errors import ConfigError, LeakageError
 from data_in_beef.evaluation.reporting import SENSITIVITY_NOTE, summarise_sensitivity
 from data_in_beef.models.psnet import PSNet, resolve_device
 from data_in_beef.splits import folds_digest, load_folds, make_folds, save_folds
-from data_in_beef.training.trainer import train_fold, validation_components
+from data_in_beef.training.trainer import train_fold
+from data_in_beef.training.validation import validation_components
 from data_in_beef.utils.runs import RunWriter, capture_environment, create_run_dir
 from data_in_beef.utils.seeding import derive_seed
 
@@ -54,6 +55,8 @@ def sensitivity_configs(config: PSNetConfig) -> dict[str, PSNetConfig]:
     """Return the default and every predeclared one-at-a-time HSI setting."""
     if config.training.task != "multitask" or config.training.representation != "instances":
         raise ConfigError("S1 requires the primary multitask instance model")
+    if config.training.level_output != "regression":
+        raise ConfigError("S1 is defined for the level-regression PSNet (ADR-0018)")
     ranges = {
         "pixels_per_patty": (128, 512),
         "lr": (0.001, 0.004),

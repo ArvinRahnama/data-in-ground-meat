@@ -17,11 +17,20 @@ from numpy.typing import NDArray
 
 from data_in_beef.data.catalog import Catalog
 from data_in_beef.data.sources import InstanceSource
-from data_in_beef.domain import LEVEL_PROTEINS, MAX_LEVEL, PROTEINS, Protein, decide_compliance
+from data_in_beef.domain import (
+    LEVEL_PROTEINS,
+    LEVELS,
+    MAX_LEVEL,
+    PROTEINS,
+    Protein,
+    cell_label,
+    decide_compliance,
+)
 from data_in_beef.splits import Fold
 
 __all__ = [
     "LEVEL_COLUMNS",
+    "LEVEL_PROBA_COLUMNS",
     "PROBA_COLUMNS",
     "FitReport",
     "InstanceOutputs",
@@ -31,6 +40,8 @@ __all__ = [
 
 PROBA_COLUMNS = tuple(f"p_{p.label}" for p in PROTEINS)
 LEVEL_COLUMNS = tuple(f"lvl_{p.label}" for p in LEVEL_PROTEINS)
+# Probability of each level class given the protein, e.g. ``plvl_PP_3`` (ADR-0018).
+LEVEL_PROBA_COLUMNS = tuple(f"plvl_{p.label}_{level}" for p in LEVEL_PROTEINS for level in LEVELS)
 _PROBA_TOLERANCE = 1e-4
 
 
@@ -51,6 +62,9 @@ class PattyPredictions:
     compliance_by_protein : (n, 3) bool, optional
         RH binary node decisions (True means >3%), in PP/SP/CP order. Overrides
         compliance decisions without changing the level regression outputs.
+    level_proba : (n, 3, 6) float64, optional
+        Level-class probabilities (1-6 %) given each protein, in PP/SP/CP order (PSNet-19).
+        ``level_by_protein`` then holds the most probable class of each protein.
     """
 
     codes: tuple[str, ...]
@@ -58,6 +72,7 @@ class PattyPredictions:
     level_by_protein: NDArray[np.float64]
     n_instances: NDArray[np.int32]
     compliance_by_protein: NDArray[np.bool_] | None = None
+    level_proba: NDArray[np.float64] | None = None
 
     def __post_init__(self) -> None:
         """Check shapes and that the probabilities form distributions."""
@@ -72,6 +87,11 @@ class PattyPredictions:
             raise ValueError(f"n_instances must be ({n},), got {self.n_instances.shape}")
         if self.compliance_by_protein is not None and self.compliance_by_protein.shape != (n, 3):
             raise ValueError("compliance_by_protein must have shape (n, 3)")
+        if self.level_proba is not None:
+            if self.level_proba.shape != (n, len(LEVEL_PROTEINS), len(LEVELS)):
+                raise ValueError("level_proba must have shape (n, 3, 6)")
+            if n and not np.allclose(self.level_proba.sum(axis=2), 1.0, atol=_PROBA_TOLERANCE):
+                raise ValueError("level_proba must hold a distribution per patty and protein")
         if n and (
             not np.allclose(self.type_proba.sum(axis=1), 1.0, atol=_PROBA_TOLERANCE)
             or self.type_proba.min() < -_PROBA_TOLERANCE
@@ -83,7 +103,8 @@ class PattyPredictions:
 
         Columns: ``code``, ``pred_type`` (label), ``p_C … p_CP``, ``lvl_PP … lvl_CP``,
         ``pred_level`` (level of the predicted protein, clipped to 0–6; 0 for controls),
-        ``pred_compliance`` and ``n_instances``.
+        ``pred_compliance`` and ``n_instances``. With level classes, ``pred_cell`` (e.g.
+        ``PP-3``) and the 18 ``plvl_*`` probabilities are added.
         """
         predicted = self.type_proba.argmax(axis=1)
         levels = np.zeros(len(self.codes))
@@ -104,6 +125,15 @@ class PattyPredictions:
                 "n_instances": self.n_instances,
             }
         )
+        if self.level_proba is not None:
+            table["pred_cell"] = [
+                cell_label(Protein(int(i)), int(level))
+                for i, level in zip(predicted, levels, strict=True)
+            ]
+            flat = pd.DataFrame(
+                self.level_proba.reshape(len(self.codes), -1), columns=list(LEVEL_PROBA_COLUMNS)
+            )
+            table = pd.concat([table, flat], axis=1)
         if self.compliance_by_protein is not None:
             for j, protein in enumerate(LEVEL_PROTEINS):
                 table[f"illegal_{protein.label}"] = self.compliance_by_protein[:, j]
@@ -126,6 +156,11 @@ class PattyPredictions:
                     [p.compliance_by_protein for p in parts if p.compliance_by_protein is not None]
                 )
                 if all(p.compliance_by_protein is not None for p in parts)
+                else None
+            ),
+            level_proba=(
+                np.vstack([p.level_proba for p in parts if p.level_proba is not None])
+                if all(p.level_proba is not None for p in parts)
                 else None
             ),
         )

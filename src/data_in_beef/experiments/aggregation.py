@@ -40,8 +40,12 @@ def run_aggregation(
 ) -> Path:
     """Replay every P1 fold once and report all A5 rules, with provenance checks."""
     snapshot = read_run_json(reference, "config.json")
-    if snapshot.pop("permutation_control", None) is not False or snapshot.get("model") != "psnet":
-        raise ConfigError("A5 requires an unpermuted PSNet P1 run")
+    if (
+        snapshot.pop("permutation_control", None) is not False
+        or snapshot.get("model") != "psnet"
+        or snapshot.get("training", {}).get("level_output", "regression") != "regression"
+    ):
+        raise ConfigError("A5 requires an unpermuted, level-regression PSNet P1 run")
     original_config = from_mapping(PSNetConfig, snapshot)
     environment = read_run_json(reference, "environment.json")
     original = read_run_table(reference, "predictions.csv")

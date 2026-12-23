@@ -397,6 +397,12 @@ class TrainingConfig:
     mean_draws: int = 16
     task: Literal["multitask", "type", "level"] = "multitask"
     width_multiplier: float = 1.0
+    # "regression": one continuous level per protein (primary PSNet). "classes": six level
+    # classes (1-6 %) per protein, i.e. 19 cells with the control (PSNet-19, ADR-0018).
+    level_output: Literal["regression", "classes"] = "regression"
+    # Weight of the squared cumulative distance added to the level-class cross-entropy, so
+    # that far level mistakes cost more than near ones (ADR-0019); 0 leaves it out.
+    level_distance_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """Reject invalid settings before reading any spectra."""
@@ -418,7 +424,7 @@ class TrainingConfig:
         for name in ("lr", "min_lr", "huber_delta"):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ConfigError(f"training.{name} must be finite and positive")
-        for name in ("weight_decay", "level_loss_weight"):
+        for name in ("weight_decay", "level_loss_weight", "level_distance_weight"):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) < 0:
                 raise ConfigError(f"training.{name} must be finite and non-negative")
         if self.min_lr > self.lr:
@@ -429,6 +435,13 @@ class TrainingConfig:
             raise ConfigError("invalid binning settings")
         if self.width_multiplier not in (0.5, 1.0, 2.0):
             raise ConfigError("width_multiplier must be 0.5, 1.0 or 2.0")
+        self._check_level_output()
+
+    def _check_level_output(self) -> None:
+        if self.level_output == "classes" and self.task != "multitask":
+            raise ConfigError("level_output 'classes' needs both heads (task: multitask)")
+        if self.level_distance_weight > 0 and self.level_output != "classes":
+            raise ConfigError("level_distance_weight applies to level_output 'classes' only")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

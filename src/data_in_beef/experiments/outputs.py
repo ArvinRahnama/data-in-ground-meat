@@ -83,6 +83,11 @@ def _psnet_title(raw: dict[str, Any]) -> str:
     if channels and list(channels) != ["snv", "sg1"]:
         notes.append("+".join(channels).upper() + " channel only")
     source = _SOURCES.get(raw.get("source", {}).get("kind", "hsi_pixels"), "HSI pixels")
+    if training.get("level_output") == "classes":
+        notes.insert(0, "19 classes: type x level 1-6%")
+        if training.get("level_distance_weight"):
+            notes.append(f"level distance weight {training['level_distance_weight']:g}")
+        return f"PSNet-19 on {source} ({', '.join(notes)})"
     return f"PSNet on {source}" + (f" ({', '.join(notes)})" if notes else "")
 
 
