@@ -29,7 +29,7 @@
 - Cross-entropy ignores the order of the levels: confusing 3 % with 4 % costs as much as 3 % with 6 %. `t4_level_within_1` shows how large the errors are.
 - **P3 cannot test every class.** Some days hold every patty of a class (for example, all PP-1 and PP-2 on `250122`). When such a day is held out, the model has never seen that class and cannot name it.
 - The ladder, S1, A5 and instrument fusion are defined for regressed levels and refuse PSNet-19 runs.
-- PSNet-19 is not a stage of `full-run`. It is run with `evaluate`, so the existing pipeline state and ladder stay valid.
+- PSNet-19 is not a stage of `full-run`. It is run with `evaluate`, so the existing pipeline state and ladder stay valid. *(Replaced by [ADR-0021](0021-combined-model-in-the-full-run.md): it is now a default stage.)*
 
 ## Alternatives considered
 

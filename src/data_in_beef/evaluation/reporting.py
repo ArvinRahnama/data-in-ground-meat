@@ -41,6 +41,10 @@ _SENSITIVITY_SCORES = ("validation_loss", "type_nll", "level_huber", "t1_balance
 
 _KEYS = ["protocol", "repeat", "fold", "code"]
 
+# Metrics added after some completed runs were saved (T4, ADR-0018). Completed runs are
+# immutable, so their files may lack these; the report then uses the recomputed values.
+_LATER_METRICS = "t4_"
+
 
 def summarise_sensitivity(frame: pd.DataFrame) -> pd.DataFrame:
     """Return per-setting mean, SD and count of every recorded S1 inner-validation score."""
@@ -69,6 +73,8 @@ _REQUIRED_MODELS = {
     "fusion_b1_equal",
     "fusion_b1_inner",
 }
+# Models compared on exact levels (T4) when a run includes the combined model (ADR-0021).
+_LEVEL_CLASS_MODELS = ("psnet_hsi", "b1_hsi", "psnet19_hsi", "combined_hsi")
 _REQUIRED_ABLATIONS = {
     "A1",
     "A2",
@@ -147,6 +153,8 @@ def _summary(path: Path, table: pd.DataFrame) -> dict[str, Any]:
     saved = read_run_json(path, "metrics.json")[protocol]
     for key, value in cast(dict[str, float], computed["mean"]).items():
         original = saved["mean"].get(key)
+        if original is None and key.startswith(_LATER_METRICS):
+            continue
         if np.isfinite(value) and (
             original is None or not np.isclose(value, original, rtol=1e-8, atol=1e-10)
         ):
@@ -272,6 +280,30 @@ def _figures(run: RunWriter, models: Mapping[str, Mapping[str, pd.DataFrame]]) -
     figure.clear()
 
 
+def _level_class_table(models: Mapping[str, Mapping[str, pd.DataFrame]]) -> pd.DataFrame:
+    """Compare exact levels (T4, 19 classes) of the combined model and its parts.
+
+    Regressed levels are rounded to the nearest class, as in 05 section 5.
+    """
+    rows = []
+    for name in _LEVEL_CLASS_MODELS:
+        if name not in models:
+            continue
+        means = {p: repeat_mean(models[name][p]) for p in ("p1", "p2", "p3")}
+        rows.append(
+            {
+                "model": name,
+                **{f"{p}_t4_ba": means[p]["t4_balanced_accuracy"] for p in means},
+                "p1_type_ba": means["p1"]["t1_balanced_accuracy"],
+                "p1_level_accuracy": means["p1"]["t4_level_accuracy"],
+                "p1_level_within_1": means["p1"]["t4_level_within_1"],
+                "p1_rmse": means["p1"]["t2_rmse"],
+                "p1_t3_f1": means["p1"]["t3_macro_f1"],
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def _ablation_table(manifest: Mapping[str, Any], reference: pd.DataFrame) -> pd.DataFrame:
     rows = [{"ablation": "primary", **repeat_mean(reference)}]
     for name, item in manifest.items():
@@ -303,7 +335,7 @@ def _ablation_table(manifest: Mapping[str, Any], reference: pd.DataFrame) -> pd.
 def write_full_report(  # noqa: PLR0912, PLR0915 - complete evidence validation and report assembly
     manifest: dict[str, Any], destination: Path, *, n_boot: int = 2000
 ) -> None:
-    """Generate tables A–H and the required figures after checking all dependencies."""
+    """Generate tables A–H (and I with the combined model) and figures from checked runs."""
     specifications = manifest.get("models", {})
     if (
         not set(specifications) >= _REQUIRED_MODELS
@@ -317,8 +349,11 @@ def write_full_report(  # noqa: PLR0912, PLR0915 - complete evidence validation 
         if not is_done(Path(path)):
             raise ConfigError(f"auxiliary run is incomplete: {path}")
     controls = manifest.get("controls", {})
-    if set(controls) != {"b1", "psnet"}:
-        raise ConfigError("both E7 controls are required before final reporting")
+    required = {"b1", "psnet"}
+    if "combined_hsi" in specifications:
+        required |= {"psnet19", "combined"}
+    if not required <= set(controls):
+        raise ConfigError(f"E7 controls are required before final reporting: {sorted(required)}")
     for path in controls.values():
         chance = repeat_mean(read_predictions(Path(path), permutation=True))["t1_balanced_accuracy"]
         if not 0.18 <= chance <= 0.32:  # noqa: PLR2004 - preregistered chance gate
@@ -407,6 +442,8 @@ def write_full_report(  # noqa: PLR0912, PLR0915 - complete evidence validation 
         "F_hypotheses": hypotheses,
         "G_targets": targets,
     }
+    if "combined_hsi" in models:
+        tables["I_level_classes"] = _level_class_table(models)
     ladder_rows = []
     rungs = {step["rung"]: step for step in steps}
     for step in steps:
@@ -566,6 +603,19 @@ def write_full_report(  # noqa: PLR0912, PLR0915 - complete evidence validation 
         "included. Completed inputs and this report are immutable; use a new output "
         "directory.",
     ]
+    if "I_level_classes" in tables:
+        section = notes.index("## Tables")
+        notes[section:section] = [
+            "## Combined model (exploratory)",
+            "",
+            "`combined_hsi` takes the protein type from B1 and the level class from PSNet-19, "
+            "steered by the level that B3 regresses (ADR-0019, ADR-0020). Table I compares "
+            "exact levels. The idea came after the test results of its parts were known, so it "
+            "is exploratory: it does not enter H1–H5, the targets, the ladder or the "
+            "recommendation above. Its P3 column shows that naming the exact level on a new "
+            "measuring day remains unsolved.",
+            "",
+        ]
     if ladder_rows and outcome == "met":
         notes[2:2] = [
             f"The selected rung is {manifest.get('selected_rung')}; "

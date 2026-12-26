@@ -11,7 +11,7 @@ The export is a copy: it never changes a run. Each call writes a new folder
     figures/audit/, figures/maps/, figures/importance/
     tables/                   metrics of every model and protocol, ablations, S1, importance
     data/models/<model>/<protocol>/      predictions.csv and metrics.json of each run
-    report/                   the full report (tables A–H and its figures), when available
+    report/                   the full report (its tables and figures), when available
     reports/<name>/           the E3 robustness, A2 augmentation and A3 channel reviews
 """
 
@@ -238,7 +238,7 @@ def _readme(  # noqa: PLR0913 - one index page assembled from the export parts
         "| `data/models/` | predictions and metrics of each run |",
     ]
     if report is not None:
-        lines.append("| `report/` | full report: tables A–H, hypotheses, targets, figures |")
+        lines.append("| `report/` | full report: every table, hypotheses, targets, figures |")
     for name in reports:
         lines.append(f"| `reports/{name}/` | {name} review |")
     if "r1_execution" in manifest:

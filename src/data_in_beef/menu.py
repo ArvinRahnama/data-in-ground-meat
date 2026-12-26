@@ -441,6 +441,13 @@ class Menu:
         reuse = self._reuse()
         if reuse is None:
             return
+        combined = confirm(
+            self.term,
+            "Include the combined model (B1 type, PSNet-19 level, steered by B3)?",
+            hint="Part of the full run by default. Training PSNet-19 takes about 40 GPU minutes.",
+        )
+        if combined is None:
+            return
         ladder = confirm(
             self.term,
             "Include the improvement ladder, confirmation, final models and full report?",
@@ -448,8 +455,13 @@ class Menu:
         )
         if ladder is None:
             return
-        argv = ["full-run", "--device", device, *reuse, *([] if ladder else ["--no-ladder"])]
-        plan = ["full-run", "--dry-run", *reuse, *([] if ladder else ["--no-ladder"])]
+        chosen = [
+            *reuse,
+            *([] if combined else ["--no-combined"]),
+            *([] if ladder else ["--no-ladder"]),
+        ]
+        argv = ["full-run", "--device", device, *chosen]
+        plan = ["full-run", "--dry-run", *chosen]
         if self._execute(plan, prompt="continue") != 0:
             return
         start = confirm(

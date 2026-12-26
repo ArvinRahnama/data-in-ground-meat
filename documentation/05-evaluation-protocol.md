@@ -228,6 +228,7 @@ Every evaluation run writes machine-readable outputs ([06 §7](06-software-archi
 - **F.** Hypothesis tests with p-values and decisions.
 - **G.** Published results vs ours: targets G1–G8 with met / not met ([§11](#11-targets-against-the-published-results)).
 - **H.** Improvement-ladder log: every rung run, its results, and the confirmation numbers ([§12](#12-improvement-ladder)). Only if E9 was triggered.
+- **I.** Exact levels (T4) of PSNet, B1+B3, PSNet-19 and the combined model, for P1–P3. Exploratory; only when the run includes the combined model ([ADR-0021](adr/0021-combined-model-in-the-full-run.md)).
 
 **Required figures**
 
@@ -784,5 +785,30 @@ The tie between μ = 0 and μ = 4 keeps the smaller μ. Most level mistakes of P
 **A new day is still not solved.** Under P3 the steered model is right for 4.4 %, below B1+B3 (11.8 %). As in [§23](#23-level-classes-with-psnet-19-e10), 14 of the 18 protein cells were measured on one day only.
 
 Runs: `runs/20261222-234717_combined-b1-psnet19_{p1,p2,p3}/`, `runs/20261223-004311_combined-b1-psnet19-steered_p1/`, `runs/20261223-004348_combined-b1-psnet19-steered_{p2,p3}/`, and the matching `-permuted` and `-d1`, `-d4` runs.
+
+> All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.
+
+## 25. Full run with the combined model
+
+Completed 2026-12-26 with `full-run --reuse` under [ADR-0021](adr/0021-combined-model-in-the-full-run.md). The runs come from an uncommitted working tree on top of `9eb8e8b` (`git_dirty: true`).
+
+- **What ran:** PSNet-19 and the combined model for P1–P3, with their permutation controls. The 47 other stages were still valid and were reused. The ladder reused its R1–R3 runs; stacking (R4), the attention maps, the two final models and the report were made again.
+- **Report:** `runs/full-report-4a7579c3f53a/`, with the new table I. Export: `outputs/20261226-180442_full-run/`.
+- **Reproducibility:** the predictions of all eight new runs are identical to those of [§23](#23-level-classes-with-psnet-19-e10) and [§24](#24-combined-model-e11). Every value shared with the previous report (tables A–C, E–H and S1) is unchanged. Table D gained the T4 columns.
+- **Width:** P1 chose s = 1.5 % w/w again on inner validation.
+
+**Table I: exact levels (T4, 19 classes, chance 5.3 %)**
+
+| Model | T4 P1 | T4 P2 | T4 P3 | Type P1 | Exact level P1 | RMSE P1 |
+|---|---:|---:|---:|---:|---:|---:|
+| PSNet | 46.68% | 45.00% | 0.53% | 85.08% | 54.11% | 1.135 |
+| B1+B3 | 67.02% | 68.13% | **11.75%** | **98.00%** | 66.89% | 0.597 |
+| PSNet-19 | 73.16% | 70.61% | 0.70% | 86.17% | 85.89% | 0.947 |
+| **Combined, steered** | **88.91%** | **88.83%** | 4.39% | **98.00%** | **90.22%** | **0.498** |
+
+The type and T4 columns are balanced accuracies. "Exact level" assumes that the protein is known.
+
+- **Permutation controls (type, allowed 18–32 %):** PSNet-19 21.25 %, combined 24.17 %.
+- **Conclusions are unchanged.** H1, H2, H3 and H5 are not supported, H4 is met, the ladder is exhausted, and B1 is recommended for the protein type. The combined model is exploratory and does not enter these decisions.
 
 > All patties come from one animal and one pilot batch, measured with one instrument of each type. Protein type is confounded with acquisition day; leave-one-day-out results (P3) are the more conservative estimate.

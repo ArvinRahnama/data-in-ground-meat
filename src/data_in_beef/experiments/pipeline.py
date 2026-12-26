@@ -15,6 +15,11 @@ figure and table is exported to a fresh folder under ``outputs/``.
 A **fresh** run (``PipelineOptions.fresh``, ADR-0017) reuses nothing: the previous state
 is archived, every selected stage and every ladder run is trained again, and the runs it
 replaces are indexed as superseded. ``full-run`` asks which of the two the user wants.
+
+The **combined model** (B1 names the protein, PSNet-19 the level, B3 steers it) and the
+PSNet-19 runs it needs are part of every full run by default (ADR-0021).
+``PipelineOptions.combined=False`` leaves them out; they feed neither the hypotheses nor
+the ladder.
 """
 
 from __future__ import annotations
@@ -26,7 +31,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from data_in_beef.config import (
     AggregationConfig,
@@ -114,6 +119,8 @@ class Stage:
         Runs the stage and returns its outputs.
     accepts : callable
         Decides whether outputs offered by an ``--adopt`` manifest are still valid.
+    combined : bool, default False
+        Belongs to the combined model, which a run may leave out (ADR-0021).
     """
 
     key: str
@@ -122,6 +129,7 @@ class Stage:
     inputs: tuple[str, ...]
     execute: Executor
     accepts: Acceptor
+    combined: bool = False
 
 
 @dataclass(frozen=True)
@@ -129,7 +137,7 @@ class StageStatus:
     """Planned action for one stage."""
 
     stage: Stage
-    action: str  # "done", "adopt", "run", "rerun" or "skip" (not selected with --only)
+    action: str  # "done", "adopt", "run", "rerun" or "skip" (not selected or left out)
     reason: str
     outputs: dict[str, Any]
 
@@ -148,6 +156,7 @@ class PipelineOptions:
     export: bool = True
     workers: int | str = "auto"
     fresh: bool = False
+    combined: bool = True
 
 
 @dataclass(frozen=True)
@@ -311,6 +320,31 @@ def _fusion_acceptor(weights: str, a_key: str, b_key: str) -> Acceptor:
     return accepts
 
 
+def _combined_acceptor(type_key: str, level_key: str, width_key: str | None) -> Acceptor:
+    """Accept a combined run of the current input runs, steered with the width rule in force."""
+    from data_in_beef.experiments.provenance import same_path  # noqa: PLC0415
+
+    def accepts(ctx: Context, offered: dict[str, Any]) -> bool:
+        for value in offered.values():
+            run = Path(value)
+            config = _json(run, "config.json")
+            if not (
+                _environment_ok(ctx, run)
+                and config.get("model") == "combined"
+                and same_path(config.get("type_run"), ctx.entries.get(type_key))
+                and same_path(config.get("level_run"), ctx.entries.get(level_key))
+            ):
+                return False
+            if width_key is None:  # the width must have been chosen on inner validation
+                if not (run / "level_width_selection.csv").is_file():
+                    return False
+            elif config.get("level_width") != _chosen_width(ctx, width_key):
+                return False
+        return True
+
+    return accepts
+
+
 def _done_acceptor(ctx: Context, offered: dict[str, Any]) -> bool:
     return all(is_done(Path(v)) for v in offered.values())
 
@@ -403,6 +437,30 @@ def _fusion(key: str, a_key: str, b_key: str, weights: str) -> Executor:
     return execute
 
 
+def _chosen_width(ctx: Context, key: str) -> float | None:
+    """Return the steering width that the P1 combined run chose on inner validation."""
+    config = _json(ctx.run(key), "config.json")
+    if "level_width" not in config:
+        raise ConfigError(f"{key} does not record its steering width")
+    width = config["level_width"]
+    return None if width is None else float(width)
+
+
+def _combined(key: str, type_key: str, level_key: str, width_key: str | None) -> Executor:
+    """Combine two runs; without ``width_key`` the steering width is chosen here (ADR-0020)."""
+
+    def execute(ctx: Context) -> dict[str, Any]:
+        from data_in_beef.experiments.combine import run_combination  # noqa: PLC0415
+
+        width: float | Literal["inner"] | None = (
+            "inner" if width_key is None else _chosen_width(ctx, width_key)
+        )
+        run = run_combination(ctx.paths, ctx.run(type_key), [ctx.run(level_key)], level_width=width)
+        return {key: str(run)}
+
+    return execute
+
+
 def _aggregation(ctx: Context) -> dict[str, Any]:
     from data_in_beef.experiments.aggregation import run_aggregation  # noqa: PLC0415
 
@@ -455,6 +513,52 @@ def _report(key: str, name: str, inputs: tuple[str, ...], writer: str) -> Execut
 
 def _model_key(name: str, protocol: str) -> str:
     return f"models.{name}.{protocol}"
+
+
+def _combined_stages() -> Iterator[Stage]:
+    """Yield PSNet-19 and the combined model for P1-P3, each with its E7 control (ADR-0021)."""
+    level, joined = "psnet19_hsi", "combined_hsi"
+    for protocol in PROTOCOLS:
+        key = _model_key(level, protocol)
+        yield Stage(
+            f"{level}-{protocol}",
+            f"E10 PSNet-19 hsi (type and level class), {protocol.upper()}",
+            (key,),
+            ("data.cache",),
+            _psnet(level, key, protocol),
+            _psnet_acceptor(level),
+            combined=True,
+        )
+    yield Stage(
+        "control-psnet19",
+        "E7 permutation control for PSNet-19",
+        ("controls.psnet19",),
+        ("data.cache",),
+        _psnet(level, "controls.psnet19", "p1", permutation=True),
+        _psnet_acceptor(level, permutation=True),
+        combined=True,
+    )
+    # P1 chooses the steering width on inner validation; the other runs use the same width.
+    chosen = _model_key(joined, "p1")
+    runs = [
+        (f"{joined}-{p}", _model_key(joined, p), _model_key("b1_hsi", p), _model_key(level, p))
+        for p in PROTOCOLS
+    ]
+    runs.append(("control-combined", "controls.combined", "controls.b1", "controls.psnet19"))
+    for name, key, type_key, level_key in runs:
+        width_key = None if key == chosen else chosen
+        inputs = (type_key, level_key) if width_key is None else (type_key, level_key, width_key)
+        yield Stage(
+            name,
+            "E7 permutation control for the combined model"
+            if key.startswith("controls.")
+            else f"E11 combined model (B1 type, PSNet-19 level, B3 steering), {name[-2:].upper()}",
+            (key,),
+            inputs,
+            _combined(key, type_key, level_key, width_key),
+            _combined_acceptor(type_key, level_key, width_key),
+            combined=True,
+        )
 
 
 def _stages() -> Iterator[Stage]:
@@ -514,6 +618,7 @@ def _stages() -> Iterator[Stage]:
         _psnet("psnet_hsi", "controls.psnet", "p1", permutation=True),
         _psnet_acceptor("psnet_hsi", permutation=True),
     )
+    yield from _combined_stages()
     for name, a, b in (
         ("psnet", "psnet_hsi", "psnet_micronir"),
         ("b1", "b1_hsi", "b1_micronir_mean"),
@@ -686,12 +791,19 @@ def _save_state(state_dir: Path, state: dict[str, Any]) -> None:
     writer.write_json("manifest.json", nest_manifest(state["entries"]))
 
 
-def _not_selected(stage: Stage, only: frozenset[str] | None) -> bool:
+def _left_out(stage: Stage, options: PipelineOptions) -> bool:
+    return stage.combined and not options.combined
+
+
+def _not_selected(stage: Stage, options: PipelineOptions) -> bool:
     # The cheap catalogue/cache check always runs: every stage records its cache digest.
-    return only is not None and stage.key != "prepare" and stage.key not in only
+    if stage.key == "prepare":
+        return False
+    return _left_out(stage, options) or (options.only is not None and stage.key not in options.only)
 
 
 FRESH_REASON = "fresh run requested"
+LEFT_OUT_REASON = "combined model left out (--no-combined)"
 
 
 def _starting_state(options: PipelineOptions) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -703,7 +815,7 @@ def _starting_state(options: PipelineOptions) -> tuple[dict[str, Any], dict[str,
     state = _load_state(options.state_dir)
     if not options.fresh:
         return state, {}
-    selected = {stage.key for stage in STAGES if not _not_selected(stage, options.only)}
+    selected = {stage.key for stage in STAGES if not _not_selected(stage, options)}
     forgotten = {key for stage in STAGES if stage.key in selected for key in stage.outputs}
     if options.only is None:
         forgotten.add("report.full")
@@ -729,7 +841,8 @@ def plan(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> list
 
     Stages downstream of a stage that will (re-)run are shown as re-running too,
     because their inputs will change. With ``options.only``, stages outside the
-    selection that would (re-)run are shown as ``skip``.
+    selection that would (re-)run are shown as ``skip``, and so are the stages of the
+    combined model when it is left out.
     """
     state, _ = _starting_state(options)
     ctx = Context(
@@ -738,8 +851,11 @@ def plan(paths: PathsConfig, config_dir: Path, options: PipelineOptions) -> list
     adopt = {} if options.fresh else flatten_manifest(options.adopt or {})
     statuses = []
     for stage in STAGES:
+        if _left_out(stage, options):
+            statuses.append(StageStatus(stage, "skip", LEFT_OUT_REASON, {}))
+            continue
         status = _fresh(_status(ctx, stage, state["inputs"], adopt), options)
-        if status.action in ("run", "rerun") and _not_selected(stage, options.only):
+        if status.action in ("run", "rerun") and _not_selected(stage, options):
             status = StageStatus(stage, "skip", f"not selected ({status.reason})", {})
         if status.action in ("run", "rerun") and stage.key != "prepare":
             for key in stage.outputs:
@@ -909,7 +1025,12 @@ def run_pipeline(  # noqa: PLR0912, PLR0915 - one ordered pass with selection, l
             + ", ".join(p.name for p in busy)
             + ". Wait for it, or pass --force if it was interrupted."
         )
+    left_out = {stage.key: stage.outputs for stage in STAGES if _left_out(stage, options)}
     if options.only is not None:
+        if clash := sorted(options.only & set(left_out)):
+            raise ConfigError(
+                f"{clash} belong to the combined model, which --no-combined leaves out"
+            )
         check_selection(plan(paths, config_dir, options), options.only)
     state, replaced = _starting_state(options)
     if options.fresh:
@@ -922,11 +1043,14 @@ def run_pipeline(  # noqa: PLR0912, PLR0915 - one ordered pass with selection, l
     adopt = {} if options.fresh else flatten_manifest(options.adopt or {})
     total = len(STAGES)
     for index, stage in enumerate(STAGES, start=1):
+        if stage.key in left_out:
+            logger.info("[%d/%d] %s: skipped (%s)", index, total, stage.key, LEFT_OUT_REASON)
+            continue
         status = _fresh(_status(ctx, stage, state["inputs"], adopt), options)
         if status.action == "done":
             logger.info("[%d/%d] %s: up to date", index, total, stage.key)
             continue
-        if status.action in ("run", "rerun") and _not_selected(stage, options.only):
+        if status.action in ("run", "rerun") and _not_selected(stage, options):
             logger.info("[%d/%d] %s: skipped (not selected)", index, total, stage.key)
             continue
         if status.action == "adopt":
@@ -955,12 +1079,18 @@ def run_pipeline(  # noqa: PLR0912, PLR0915 - one ordered pass with selection, l
         state["entries"] = ctx.entries
         state["inputs"][stage.key] = {k: ctx.entries.get(k) for k in stage.inputs}
         _save_state(state_dir, state)
-    manifest = nest_manifest(ctx.entries)
+    # Results of an earlier run with the combined model stay in the state, not in this report.
+    omitted = {key for outputs in left_out.values() for key in outputs}
+    manifest = nest_manifest({k: v for k, v in ctx.entries.items() if k not in omitted})
     if not options.fresh and options.adopt and options.adopt.get("r1_execution"):
         manifest["r1_execution"] = options.adopt["r1_execution"]
     report: Path | None = None
     if options.ladder and options.only is None:
-        primary = {k: ctx.entries[k] for k in PRIMARY_OUTPUTS if not k.startswith("reports.")}
+        primary = {
+            k: ctx.entries[k]
+            for k in PRIMARY_OUTPUTS
+            if not k.startswith("reports.") and k not in omitted
+        }
         tag = _digest(
             {"primary": primary, "r1": manifest.get("r1_execution"), "rules": LADDER_RULES}
         )[:12]

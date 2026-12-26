@@ -389,3 +389,4 @@ See [Evaluation §21](05-evaluation-protocol.md#21-m9-micronir-and-fusion-e6-e8)
 
 - `combine`: type of one run, level classes of another, optional steering by the regressed level.
 - `training.level_distance_weight`: the level distance loss (no gain, kept as an option, default 0).
+- **In the full run:** PSNet-19, the combined model and their permutation controls are default stages of `full-run` since 2026-12-26 ([ADR-0021](adr/0021-combined-model-in-the-full-run.md)). `--no-combined`, or "No" in the menu, leaves them out.

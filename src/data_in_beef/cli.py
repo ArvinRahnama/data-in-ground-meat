@@ -334,6 +334,12 @@ def _pipeline_arguments(parser: argparse.ArgumentParser) -> None:
         help="reuse nothing: every (selected) stage and every ladder run is trained again; "
         "earlier runs stay in runs/ and are marked old",
     )
+    parser.add_argument(
+        "--no-combined",
+        action="store_true",
+        help="leave out PSNet-19 and the combined model (B1 type, PSNet-19 level, B3 steering), "
+        "which are part of the full run by default",
+    )
 
 
 def _full_run_arguments(parser: argparse.ArgumentParser) -> None:
@@ -390,6 +396,7 @@ def _pipeline_options(args: argparse.Namespace) -> PipelineOptions:
         export=not getattr(args, "no_export", False),
         workers=getattr(args, "workers", "auto"),
         fresh=getattr(args, "fresh", False),
+        combined=not getattr(args, "no_combined", False),
     )
 
 

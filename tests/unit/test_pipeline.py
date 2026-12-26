@@ -10,7 +10,7 @@ import yaml
 from data_in_beef.config import PathsConfig
 from data_in_beef.errors import ConfigError
 from data_in_beef.evaluation import export, reporting
-from data_in_beef.experiments import pipeline
+from data_in_beef.experiments import combine, pipeline
 from data_in_beef.utils.runs import RunWriter, read_superseded
 
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
@@ -31,7 +31,62 @@ def test_stage_table_is_ordered_unique_and_complete():
     assert {"audit", "maps", "importance_psnet", "importance_b1", "sensitivity"} <= set(
         manifest["auxiliary"]
     )
-    assert set(manifest["controls"]) == {"b1", "psnet"}
+    assert set(manifest["controls"]) == {"b1", "psnet", "psnet19", "combined"}
+    assert {"psnet19_hsi", "combined_hsi"} <= set(manifest["models"])
+
+
+def test_only_the_combined_model_is_optional_and_nothing_else_depends_on_it():
+    combined = {s.key for s in pipeline.STAGES if s.combined}
+    assert combined == {
+        *(f"{name}-{p}" for name in ("psnet19_hsi", "combined_hsi") for p in ("p1", "p2", "p3")),
+        "control-psnet19",
+        "control-combined",
+    }
+    outputs = {o for s in pipeline.STAGES if s.combined for o in s.outputs}
+    assert not any(outputs & set(s.inputs) for s in pipeline.STAGES if not s.combined)
+
+
+def test_combined_stages_choose_the_width_once_and_reuse_it(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_combination(paths, type_run, level_runs, *, level_width=None):
+        run = RunWriter(tmp_path / f"combined-{len(calls)}")
+        calls.append((type_run.name, [r.name for r in level_runs], level_width))
+        chosen = 1.5 if level_width == "inner" else level_width
+        sources = {"type_run": str(type_run), "level_run": str(level_runs[0])}
+        run.write_json("config.json", {"model": "combined", "level_width": chosen, **sources})
+        if level_width == "inner":
+            run.write_text("level_width_selection.csv", "level_width\n1.5\n")
+        run.mark_done()
+        return run.path
+
+    monkeypatch.setattr(combine, "run_combination", fake_combination)
+    stages = {s.key: s for s in pipeline.STAGES}
+    names = ("combined_hsi-p1", "combined_hsi-p2", "control-combined")
+    entries = {k: str(tmp_path / k) for name in names for k in stages[name].inputs}
+    ctx = pipeline.Context(_paths(tmp_path), CONFIGS, "cpu", entries)
+    for name in names:
+        outputs = stages[name].execute(ctx)
+        ctx.entries.update(outputs)
+        assert stages[name].accepts(ctx, outputs)
+    assert calls == [
+        ("models.b1_hsi.p1", ["models.psnet19_hsi.p1"], "inner"),
+        ("models.b1_hsi.p2", ["models.psnet19_hsi.p2"], 1.5),
+        ("controls.b1", ["controls.psnet19"], 1.5),
+    ]
+    # A run steered with another width, or made from another type run, is not reused.
+    p2 = stages["combined_hsi-p2"]
+    offered = {"models.combined_hsi.p2": ctx.entries["models.combined_hsi.p2"]}
+    ctx.entries["models.b1_hsi.p2"] = str(tmp_path / "another")
+    assert not p2.accepts(ctx, offered)
+    ctx.entries["models.b1_hsi.p2"] = entries["models.b1_hsi.p2"] = str(
+        tmp_path / "models.b1_hsi.p2"
+    )
+    assert p2.accepts(ctx, offered)
+    ctx.entries["models.combined_hsi.p1"] = offered["models.combined_hsi.p2"]
+    assert not stages["combined_hsi-p1"].accepts(
+        ctx, {"models.combined_hsi.p1": offered["models.combined_hsi.p2"]}
+    )
 
 
 def test_manifest_round_trip_keeps_specifications():
@@ -156,6 +211,29 @@ def test_only_runs_the_selection_and_rejects_stale_inputs(tmp_path, fake):
     pipeline.run_pipeline(paths, CONFIGS, only_b)
     assert calls == ["a", "b"]
     assert pipeline.stage_keys() == ("a", "b")
+
+
+def test_the_combined_model_runs_by_default_and_can_be_left_out(tmp_path, fake, monkeypatch):
+    calls, exports, options = fake
+    paths = _paths(tmp_path)
+    a, b = pipeline.STAGES
+    monkeypatch.setattr(pipeline, "STAGES", (a, dataclasses.replace(b, combined=True)))
+    without = dataclasses.replace(options, combined=False)
+    assert [s.action for s in pipeline.plan(paths, CONFIGS, without)] == ["run", "skip"]
+    pipeline.run_pipeline(paths, CONFIGS, without)
+    assert calls == ["a"]
+    assert set(exports[-1]["models"]) == {"a"}
+    with pytest.raises(ConfigError, match="--no-combined leaves out"):
+        pipeline.run_pipeline(paths, CONFIGS, dataclasses.replace(without, only=frozenset({"b"})))
+    assert options.combined
+    pipeline.run_pipeline(paths, CONFIGS, options)
+    assert calls == ["a", "b"]
+    assert set(exports[-1]["models"]) == {"a", "b"}
+    # Its results stay recorded, but a later run without it does not report them.
+    pipeline.run_pipeline(paths, CONFIGS, without)
+    assert calls == ["a", "b"]
+    assert set(exports[-1]["models"]) == {"a"}
+    assert [s.action for s in pipeline.plan(paths, CONFIGS, options)] == ["done", "done"]
 
 
 def test_a_changed_preset_reruns_a_completed_stage(tmp_path, fake):

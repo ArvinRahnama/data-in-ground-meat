@@ -190,6 +190,37 @@ def test_full_report_tables_figures_and_immutable_outputs(report_manifest, tmp_p
         reporting.write_full_report(report_manifest, destination, n_boot=2)
 
 
+def test_report_adds_the_combined_model_as_exploratory_evidence(report_manifest, tmp_path):
+    models = report_manifest["models"]
+    models["psnet19_hsi"] = models["combined_hsi"] = models["rh_hsi"]
+    with pytest.raises(ConfigError, match="E7 controls"):
+        reporting.write_full_report(report_manifest, tmp_path / "bad", n_boot=20)
+    control = report_manifest["controls"]["b1"]
+    report_manifest["controls"] |= {"psnet19": control, "combined": control}
+    reporting.write_full_report(report_manifest, tmp_path / "report", n_boot=20)
+    table = pd.read_csv(tmp_path / "report/tables/I_level_classes.csv")
+    assert table.model.tolist() == ["psnet_hsi", "b1_hsi", "psnet19_hsi", "combined_hsi"]
+    assert np.isfinite(table.drop(columns="model").to_numpy()).all()
+    text = (tmp_path / "report/README.md").read_text(encoding="utf-8")
+    assert "Combined model (exploratory)" in text
+    assert "I level classes" in text
+
+
+def test_report_accepts_runs_saved_before_the_level_class_metrics(report_manifest, tmp_path):
+    path = tmp_path / "p1"
+    saved = json.loads((path / "metrics.json").read_text())
+    mean = saved["p1"]["mean"]
+    saved["p1"]["mean"] = {k: v for k, v in mean.items() if not k.startswith("t4_")}
+    assert len(saved["p1"]["mean"]) < len(mean)
+    (path / "metrics.json").write_text(json.dumps(saved))
+    table = reporting.read_predictions(path)
+    assert "t4_balanced_accuracy" in reporting._summary(path, table)["mean"]
+    del saved["p1"]["mean"]["t2_rmse"]
+    (path / "metrics.json").write_text(json.dumps(saved))
+    with pytest.raises(ConfigError, match="t2_rmse"):
+        reporting._summary(path, table)
+
+
 def test_report_rejects_missing_dependencies_and_bad_predictions(report_manifest, tmp_path):
     bad = copy.deepcopy(report_manifest)
     bad["models"].pop("b1_hsi")

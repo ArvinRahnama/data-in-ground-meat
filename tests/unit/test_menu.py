@@ -128,6 +128,7 @@ def test_full_run_shows_the_plan_then_starts_only_after_confirmation(tmp_path):
         DOWN,  # GPU
         ENTER,
         ENTER,  # reuse earlier results (with configs/full_run.yaml)
+        ENTER,  # combined model: yes, the default
         DOWN,  # ladder: no
         ENTER,
         "x",  # any key after the plan
@@ -151,9 +152,19 @@ def test_full_run_shows_the_plan_then_starts_only_after_confirmation(tmp_path):
 
 
 def test_declining_the_full_run_runs_nothing_but_the_plan(tmp_path):
-    keys = [*_main("full"), ENTER, DOWN, ENTER, ENTER, "x", ENTER, "q"]  # fresh, then "No"
+    # Fresh, with the combined model and the ladder, then "No".
+    keys = [*_main("full"), ENTER, DOWN, ENTER, ENTER, ENTER, "x", ENTER, "q"]
     dispatch = _menu(tmp_path, keys)
     assert dispatch.calls == [["full-run", "--dry-run", "--fresh"]]
+
+
+def test_the_combined_model_can_be_left_out_of_a_full_run(tmp_path):
+    keys = [*_main("full"), ENTER, DOWN, ENTER, DOWN, ENTER, ENTER, "x", UP, ENTER, "x", "q"]
+    dispatch = _menu(tmp_path, keys)
+    assert dispatch.calls == [
+        ["full-run", "--dry-run", "--fresh", "--no-combined"],
+        ["full-run", "--device", "auto", "--fresh", "--no-combined"],
+    ]
 
 
 def test_selected_stages_become_an_only_list(tmp_path):
@@ -248,7 +259,7 @@ def test_unfinished_runs_require_an_explicit_choice(tmp_path):
     busy = tmp_path / "runs" / "20261206-000000_psnet-hsi_p1"
     busy.mkdir(parents=True)
     (busy / "run.log").write_text("epoch 1", encoding="utf-8")
-    start = [*_main("full"), ENTER, DOWN, ENTER, ENTER, "x", UP, ENTER]
+    start = [*_main("full"), ENTER, DOWN, ENTER, ENTER, ENTER, "x", UP, ENTER]
     waited = _menu(tmp_path, [*start, ENTER, "q"])  # "still running: wait"
     assert waited.calls == [["full-run", "--dry-run", "--fresh"]]
     forced = _menu(tmp_path, [*start, DOWN, ENTER, "x", "q"])  # "interrupted: start anyway"

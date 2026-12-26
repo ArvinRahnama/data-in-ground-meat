@@ -169,6 +169,10 @@ def test_full_run_dry_run_lists_every_stage(
     out = capsys.readouterr().out
     for stage in ("prepare", "psnet_hsi-p1", "psnet_micronir-p3", "ablation-A1", "sensitivity"):
         assert stage in out
+    assert "left out" not in out  # the combined model is part of the default run
+    assert "combined_hsi-p1" in out
+    assert main(["full-run", "--dry-run", "--no-combined", "--state", str(state)]) == EXIT_OK
+    assert capsys.readouterr().out.count("combined model left out") == 8
     assert "full report" in out
     assert not state.exists()
     assert main(["status", "--state", str(state)]) == EXIT_OK

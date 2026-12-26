@@ -99,12 +99,13 @@ python -m data_in_beef status --adopt configs/full_run.yaml   # what would run, 
 python -m data_in_beef full-run --adopt configs/full_run.yaml --device cuda   # asks: reuse or fresh?
 ```
 
-- **Stages:** catalogue and cache, E0 audit, B1/B2/RH on HSI and microNIR, PSNet on HSI and microNIR (P1–P3), both permutation controls, fusion, ablations A1–A5, maps, band importance, S1 sensitivity and the E3/A2/A3 reviews. Then come the improvement ladder (only if a target is missed), its fresh-repeat confirmation, the final models and the full report (tables A–H).
+- **Stages:** catalogue and cache, E0 audit, B1/B2/RH on HSI and microNIR, PSNet on HSI and microNIR (P1–P3), PSNet-19 and the combined model, the permutation controls, fusion, ablations A1–A5, maps, band importance, S1 sensitivity and the E3/A2/A3 reviews. Then come the improvement ladder (only if a target is missed), its fresh-repeat confirmation, the final models and the full report (tables A–I).
 - **Resuming:** progress is kept in `runs/full-run/`. Re-running `full-run` skips every stage whose runs are complete and whose inputs have not changed.
 - **Reuse or fresh:** every full run first asks whether to reuse earlier results or start a fresh run ([ADR-0017](documentation/adr/0017-reuse-or-fresh-runs.md)). `--reuse` or `--fresh` answers in advance (required in scripts). A fresh run trains everything again; earlier runs stay in `runs/` and are marked old.
 - **Reusing earlier runs:** `--adopt configs/full_run.yaml` reuses earlier runs, but only those whose saved configuration still matches the current preset. Anything that no longer matches is re-run, together with everything that depends on it.
 - **Useful options:**
   - `--dry-run` shows the plan without running anything.
+  - `--no-combined` leaves out PSNet-19 and the combined model, which are included by default ([ADR-0021](documentation/adr/0021-combined-model-in-the-full-run.md)). The menu asks the same question.
   - `--no-ladder` stops after the primary experiments.
   - `--only STAGE …` runs just those stages (names as shown by `status`).
   - `--no-export` skips the export.
